@@ -26,4 +26,4 @@ The repository is public, so a screenshot never shows a real account, e-mail or 
 - Anything that needs a click (the gear menu, a menu bar state) comes from the app started with `--demo`, which uses sample data and never touches the Keychain.
 - New UI that neither covers gets sample data in `Snapshot.swift` or in the `--demo` model, not a screenshot of the real app.
 
-Save screenshots in `docs/` on the PR branch and embed them with the raw URL of that branch. An image the README shows is regenerated in the same PR.
+Save screenshots in `docs/` on the PR branch and embed them with the raw URL at the commit SHA, which keeps working after the branch is deleted. An image the README shows is regenerated in the same PR.
