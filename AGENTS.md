@@ -20,6 +20,8 @@ Logic stays in Rust: the page only lays out the `view` the app sends.
 
 Every merge to main publishes a release when the PR title asks for one, so the title follows Conventional Commits and its type is the release decision: `feat!:` major, `feat:` minor, `fix:`/`perf:` patch, anything else no release. PRs merge by squash, so the title becomes the commit on main. A change users do not see is never `feat` or `fix`.
 
+Installed apps update themselves from each release (`latest.json`, signed with the `TAURI_SIGNING_PRIVATE_KEY` secret). A bad `feat` or `fix` merge reaches every user within hours, so it needs the same evidence as any release.
+
 ## Pull requests need evidence
 
 Every PR shows how the change works, not only that it compiles:

@@ -51,8 +51,12 @@ irm https://raw.githubusercontent.com/LeoFalco/claude-usage-bar/main/install.ps1
 ```
 
 - **macOS** (11+): installs into `/Applications` and clears the quarantine flag, since the app is not notarized.
-- **Windows** (10/11): installs into `%LOCALAPPDATA%\Programs\ClaudeUsageBar`. It uses the WebView2 runtime that ships with Windows. The exe is not code-signed, so the installer clears the downloaded-file mark to keep SmartScreen quiet. Windows may hide new tray icons under the `^` overflow: drag it onto the taskbar.
-- **Linux**: installs the AppImage as `~/.local/bin/claude-usage-bar`. A `.deb` is also in each release. The tray works on KDE, XFCE, Cinnamon and Waybar; GNOME needs the AppIndicator extension, which Ubuntu ships.
+- **Windows** (10/11): runs the installer for your user, no admin needed. It uses the WebView2 runtime that ships with Windows. The installer is not code-signed, so the script clears the downloaded-file mark to keep SmartScreen quiet. Windows may hide new tray icons under the `^` overflow: drag it onto the taskbar.
+- **Linux**: installs the AppImage as `~/.local/bin/claude-usage-bar`. A `.deb` is also in each release, but only the AppImage updates itself. The tray works on KDE, XFCE, Cinnamon and Waybar; GNOME needs the AppIndicator extension, which Ubuntu ships.
+
+### Updates
+
+The app checks for a new release when it starts and every 6 hours, installs it and restarts once the panel is closed; the panel and a notification then say "Updated to vX". On Windows the installer closes and reopens the app. Updates are signed: the app only installs a package signed with the key whose public half is in `tauri.conf.json`.
 
 On first launch the app turns on Open at login; turn it off in the gear. Manual downloads are in the [latest release](https://github.com/LeoFalco/claude-usage-bar/releases/latest).
 

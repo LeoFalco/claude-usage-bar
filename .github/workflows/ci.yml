@@ -14,7 +14,7 @@ jobs:
           - os: macos-latest
             bundles: app
           - os: windows-latest
-            bundles: none
+            bundles: nsis
           - os: ubuntu-22.04
             bundles: deb,appimage
     runs-on: ${{ matrix.os }}
@@ -34,5 +34,6 @@ jobs:
       - name: Build
         shell: bash
         run: |
-          if [ "${{ matrix.bundles }}" = none ]; then npx --yes @tauri-apps/cli@^2 build --no-bundle
-          else npx --yes @tauri-apps/cli@^2 build --bundles ${{ matrix.bundles }}; fi
+          # Update packages need the signing key, which pull requests do not get; only releases sign.
+          cli() { npx --yes @tauri-apps/cli@^2 build --config '{"bundle":{"createUpdaterArtifacts":false}}' "$@"; }
+          if [ "${{ matrix.bundles }}" = none ]; then cli --no-bundle; else cli --bundles ${{ matrix.bundles }}; fi

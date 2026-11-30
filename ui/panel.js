@@ -34,6 +34,8 @@ function render(next) {
   );
   $("error").hidden = !view.error;
   $("error").textContent = view.error || "";
+  $("notice").hidden = !view.notice;
+  $("notice").textContent = view.notice || "";
   $("email").hidden = !(view.accounts.length > 1 && view.active);
   $("email").textContent = view.active || "";
   $("updated").textContent = view.updated ? `Updated ${view.updated}` : "";
