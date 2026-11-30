@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds ClaudeUsageBar.app (and a zip of it) into dist/.
+# Builds "Claude Usage Bar.app" (and a zip of it) into dist/.
 # Pass extra `swift build` flags, e.g. `scripts/bundle.sh --arch arm64 --arch x86_64` for a universal build.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -8,7 +8,7 @@ VERSION="${VERSION:-0.0.0-dev}"
 swift build -c release "$@"
 BIN="$(swift build -c release "$@" --show-bin-path)/ClaudeUsageBar"
 
-APP=dist/ClaudeUsageBar.app
+APP="dist/Claude Usage Bar.app"
 rm -rf dist && mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cp "$BIN" "$APP/Contents/MacOS/ClaudeUsageBar"
@@ -19,6 +19,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleExecutable</key><string>ClaudeUsageBar</string>
   <key>CFBundleIdentifier</key><string>io.github.leofalco.claude-usage-bar</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
+  <key>CFBundleDisplayName</key><string>Claude Usage Bar</string>
   <key>CFBundleName</key><string>Claude Usage Bar</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>${VERSION}</string>
@@ -29,5 +30,5 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 PLIST
 # shortcut: ad-hoc signature only (users must clear quarantine); add Developer ID signing + notarization if this gets real users.
 codesign --force --sign - "$APP"
-(cd dist && ditto -c -k --keepParent ClaudeUsageBar.app ClaudeUsageBar.zip)
+(cd dist && ditto -c -k --keepParent "Claude Usage Bar.app" ClaudeUsageBar.zip)
 echo "Built $APP"
