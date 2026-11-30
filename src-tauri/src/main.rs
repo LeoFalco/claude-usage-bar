@@ -163,7 +163,11 @@ fn publish(app: &AppHandle) {
         (model.view(model.demo || opens), model.menu_bar_text(), (top, failed))
     };
     let _ = app.emit("view", view);
-    if let Some(tray) = app.tray_by_id(TRAY) {
+    // The tray handle counts its references without atomics (Rc inside tray-icon), so it is only
+    // ever touched on the main thread; a copy dropped here raced the main thread and crashed the app.
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(tray) = handle.tray_by_id(TRAY) else { return };
         let _ = tray.set_tooltip(Some(&text));
         #[cfg(target_os = "macos")]
         let _ = tray.set_title(Some(&text));
@@ -181,7 +185,7 @@ fn publish(app: &AppHandle) {
             #[cfg(target_os = "linux")]
             let _ = tray.set_title(Some(&text));
         }
-    }
+    });
 }
 
 fn refresh(app: &AppHandle) {
