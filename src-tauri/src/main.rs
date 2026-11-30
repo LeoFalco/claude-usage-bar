@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 #[cfg(not(target_os = "macos"))]
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -29,6 +29,33 @@ const TRAY: &str = "main";
 const PANEL: &str = "panel";
 const REFRESH_EVERY: Duration = Duration::from_secs(300);
 const UPDATE_EVERY: Duration = Duration::from_secs(6 * 3600);
+/// Opening the panel reuses a reading younger than this instead of calling the API again.
+const PANEL_FRESH: Duration = Duration::from_secs(60);
+
+/// When the usage API may be called: it rate-limits per account, and opening the panel a few times
+/// in a row used to call it each time and hit the limit.
+#[derive(Default)]
+struct Throttle {
+    last_fetch: Option<Instant>,
+    blocked_until: Option<Instant>,
+    retry_scheduled: bool,
+}
+
+impl Throttle {
+    fn may_fetch(&self, now: Instant) -> bool {
+        self.blocked_until.is_none_or(|t| now >= t)
+    }
+
+    fn is_stale(&self, now: Instant) -> bool {
+        self.last_fetch.is_none_or(|t| now.duration_since(t) >= PANEL_FRESH)
+    }
+
+    /// Records a 429; true when the caller should schedule the one retry.
+    fn rate_limited(&mut self, now: Instant, wait: Duration) -> bool {
+        self.blocked_until = Some(now + wait);
+        !std::mem::replace(&mut self.retry_scheduled, true)
+    }
+}
 
 /// What the app remembers between runs, in its data folder as state.json.
 /// `default`: a field added in a later version reads as empty instead of resetting the whole file.
@@ -48,6 +75,7 @@ struct Model {
     error: Option<String>,
     updated_at: Option<DateTime<Utc>>,
     active: Option<String>,
+    throttle: Throttle,
     /// One-line message for the panel, such as "Updated to v1.2.0".
     notice: Option<String>,
     /// `--demo`: sample data, no credentials, no network, for screenshots without real accounts.
@@ -196,6 +224,12 @@ fn refresh(app: &AppHandle) {
     }
     {
         let mut model = state.lock().unwrap();
+        let now = Instant::now();
+        // Waiting out a 429: calling again only extends it. The scheduled retry fetches afterwards.
+        if !model.throttle.may_fetch(now) {
+            return;
+        }
+        model.throttle.last_fetch = Some(now);
         let Model { store, state, .. } = &mut *model;
         let active = store.save_active(&mut state.saved_accounts);
         model.active = active;
@@ -226,7 +260,12 @@ fn refresh(app: &AppHandle) {
             }
             Err((message, wait)) => {
                 model.error = Some(message);
-                retry_after = wait;
+                if let Some(wait) = wait {
+                    let wait = Duration::from_secs_f64(wait.max(0.0) + 1.0);
+                    if model.throttle.rate_limited(Instant::now(), wait) {
+                        retry_after = Some(wait);
+                    }
+                }
             }
         }
     }
@@ -238,7 +277,8 @@ fn refresh(app: &AppHandle) {
     if let Some(wait) = retry_after {
         let app = app.clone();
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_secs_f64(wait.max(0.0) + 1.0));
+            std::thread::sleep(wait);
+            app.state::<Mutex<Model>>().lock().unwrap().throttle.retry_scheduled = false;
             refresh(&app);
         });
     }
@@ -293,14 +333,21 @@ fn show_panel(app: &AppHandle) {
     }
     let _ = window.show();
     let _ = window.set_focus();
-    refresh_in_background(app);
+    if app.state::<Mutex<Model>>().lock().unwrap().throttle.is_stale(Instant::now()) {
+        refresh_in_background(app);
+    }
 }
+
+/// When the panel last closed by losing focus. A click on the tray icon first takes the focus away
+/// (closing the panel) and only then arrives as a click; without this it reopened the panel.
+static HIDDEN_BY_BLUR: Mutex<Option<Instant>> = Mutex::new(None);
 
 fn toggle_panel(app: &AppHandle) {
     match app.get_webview_window(PANEL) {
         Some(window) if window.is_visible().unwrap_or(false) => {
             let _ = window.hide();
         }
+        _ if HIDDEN_BY_BLUR.lock().unwrap().is_some_and(|t| t.elapsed() < Duration::from_millis(300)) => {}
         _ => show_panel(app),
     }
 }
@@ -330,6 +377,8 @@ fn switch_account(app: AppHandle, model: State<Mutex<Model>>, email: String) {
             match result {
                 Ok(()) => {
                     model.rows.clear();
+                    // The limit is per account: the new one starts clean.
+                    model.throttle = Throttle { retry_scheduled: model.throttle.retry_scheduled, ..Default::default() };
                     model.active = Some(email);
                 }
                 Err(e) => model.error = Some(e),
@@ -430,6 +479,7 @@ fn main() {
                 updated_at: demo.then(Utc::now),
                 active: demo.then(|| "ana@example.com".to_string()),
                 notice: None,
+                throttle: Throttle::default(),
                 demo,
                 state,
                 state_path,
@@ -496,6 +546,7 @@ fn main() {
         .on_window_event(|window, event| {
             // The panel behaves like a menu: it goes away when it loses focus.
             if let WindowEvent::Focused(false) = event {
+                *HIDDEN_BY_BLUR.lock().unwrap() = Some(Instant::now());
                 let _ = window.hide();
             }
         })
@@ -507,4 +558,25 @@ fn main() {
             api.prevent_exit();
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn panel_reuses_a_fresh_reading_and_429_blocks_with_one_retry() {
+        let now = Instant::now();
+        let mut t = Throttle::default();
+        assert!(t.may_fetch(now) && t.is_stale(now));
+        t.last_fetch = Some(now);
+        assert!(!t.is_stale(now + Duration::from_secs(10)));
+        assert!(t.is_stale(now + PANEL_FRESH));
+
+        let wait = Duration::from_secs(300);
+        assert!(t.rate_limited(now, wait), "first 429 schedules the retry");
+        assert!(!t.rate_limited(now, wait), "a second 429 does not schedule another");
+        assert!(!t.may_fetch(now + Duration::from_secs(299)));
+        assert!(t.may_fetch(now + wait));
+    }
 }
