@@ -4,9 +4,7 @@ import UsageCore
 
 /// Renders the panel offscreen with sample data into a PNG (`ClaudeUsageBar --snapshot out.png`),
 /// so the README screenshot never shows real account data.
-@MainActor
-func renderSnapshot(to path: String) -> Bool {
-    _ = NSApplication.shared
+func sampleUsage() -> Usage {
     let now = Date()
     func iso(_ hours: Double) -> String { ISO8601DateFormatter().string(from: now.addingTimeInterval(hours * 3600)) }
     let json = """
@@ -17,9 +15,15 @@ func renderSnapshot(to path: String) -> Bool {
        "scope": {"model": {"display_name": "Fable"}}}
     ]}
     """
-    guard let usage = try? Usage.decode(Data(json.utf8)) else { return false }
+    return try! Usage.decode(Data(json.utf8))
+}
 
-    let view = PanelView(model: UsageModel(preview: usage))
+@MainActor
+func renderSnapshot(to path: String) -> Bool {
+    _ = NSApplication.shared
+    let usage = sampleUsage()
+
+    let view = PanelView(model: UsageModel(preview: usage, accounts: ["ana@example.com", "leo@example.com"]))
         .background(Color(nsColor: .windowBackgroundColor))
         .environment(\.colorScheme, .dark)
     let host = NSHostingView(rootView: view)

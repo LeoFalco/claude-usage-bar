@@ -4,7 +4,10 @@ import UsageCore
 
 @main
 struct ClaudeUsageBarApp: App {
-    @StateObject private var model = UsageModel()
+    /// `--demo` runs the real menu bar app on sample data, for screenshots without real accounts.
+    @StateObject private var model = CommandLine.arguments.contains("--demo")
+        ? UsageModel(preview: sampleUsage(), accounts: ["ana@example.com", "leo@example.com"])
+        : UsageModel()
 
     init() {
         let args = CommandLine.arguments
@@ -111,12 +114,16 @@ final class UsageModel: ObservableObject {
     @Published var accounts: [String] = []
     @Published var activeEmail: String?
     private var timer: Timer?
+    private var isPreview = false
 
-    /// Static model with fixed data, for the README screenshot.
-    init(preview usage: Usage) {
+    /// Static model with fixed data, for screenshots: it never touches the Keychain.
+    init(preview usage: Usage, accounts: [String] = []) {
         self.usage = usage
+        self.accounts = accounts
+        activeEmail = accounts.first
         updatedAt = Date()
         opensAtLogin = true
+        isPreview = true
     }
 
     init() {
@@ -150,6 +157,7 @@ final class UsageModel: ObservableObject {
     }
 
     func switchAccount(to email: String) async {
+        if isPreview { activeEmail = email; return }
         do {
             try AccountStore.switchTo(email)
             usage = nil
@@ -160,11 +168,13 @@ final class UsageModel: ObservableObject {
     }
 
     func forgetAccount(_ email: String) {
+        if isPreview { accounts.removeAll { $0 == email }; return }
         AccountStore.forget(email)
         accounts = AccountStore.savedEmails
     }
 
     func refresh() async {
+        if isPreview { updatedAt = Date(); return }
         activeEmail = AccountStore.saveActive()
         accounts = AccountStore.savedEmails
         do {
