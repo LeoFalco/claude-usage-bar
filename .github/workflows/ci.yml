@@ -16,9 +16,9 @@ jobs:
         run: scripts/bundle.sh --arch arm64 --arch x86_64
       - name: Check bundle
         run: |
-          ARCHS=$(lipo -archs dist/ClaudeUsageBar.app/Contents/MacOS/ClaudeUsageBar)
+          ARCHS=$(lipo -archs "dist/Claude Usage Bar.app/Contents/MacOS/ClaudeUsageBar")
           [[ $ARCHS == *arm64* && $ARCHS == *x86_64* ]]
-          codesign --verify dist/ClaudeUsageBar.app
+          codesign --verify "dist/Claude Usage Bar.app"
       - uses: actions/upload-artifact@v4
         with:
           name: ClaudeUsageBar

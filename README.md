@@ -29,7 +29,7 @@ curl -fsSL https://raw.githubusercontent.com/LeoFalco/claude-usage-bar/main/inst
 
 It downloads the latest release into `/Applications`, clears the quarantine flag, since the app is not notarized, and opens it. On first launch the app adds itself to Login Items, so it starts with your Mac; turn that off in the gear menu.
 
-To install by hand, download `ClaudeUsageBar.zip` from the [latest release](https://github.com/LeoFalco/claude-usage-bar/releases/latest), move the app to `/Applications` and run `xattr -dr com.apple.quarantine /Applications/ClaudeUsageBar.app`.
+To install by hand, download `ClaudeUsageBar.zip` from the [latest release](https://github.com/LeoFalco/claude-usage-bar/releases/latest), move the app to `/Applications` and run `xattr -dr com.apple.quarantine "/Applications/Claude Usage Bar.app"`.
 
 Requires macOS 13+ and [Claude Code](https://docs.claude.com/en/docs/claude-code) logged in with a Claude subscription (`claude` then `/login`).
 
@@ -51,9 +51,9 @@ This endpoint is undocumented and may change; the app reads the `limits` list an
 
 ```bash
 swift test                 # needs Xcode (XCTest)
-scripts/bundle.sh          # builds dist/ClaudeUsageBar.app for this Mac
+scripts/bundle.sh          # builds "dist/Claude Usage Bar.app" for this Mac
 scripts/bundle.sh --arch arm64 --arch x86_64   # universal build (needs Xcode)
-open dist/ClaudeUsageBar.app
+open "dist/Claude Usage Bar.app"
 swift scripts/make-icon.swift                  # redraws Resources/AppIcon.icns and docs/icon.png
 swift build && .build/debug/ClaudeUsageBar --snapshot docs/screenshot.png   # redraws the screenshot with sample data
 ```
