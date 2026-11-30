@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Claude Usage Bar</title>
+  <link rel="stylesheet" href="panel.css">
+  <script src="panel.js" defer></script>
+</head>
+<body>
+  <main>
+    <section id="rows" aria-live="polite"></section>
+    <p id="error" class="error" hidden></p>
+    <p id="email" class="caption" hidden></p>
+    <footer>
+      <span id="updated" class="caption"></span>
+      <button id="refresh" type="button" title="Refresh (Ctrl+R)">Refresh</button>
+      <button id="gear" type="button" aria-label="Options" aria-expanded="false" aria-controls="options">⚙︎</button>
+    </footer>
+    <section id="options" hidden>
+      <div id="accounts" hidden>
+        <h2>Account</h2>
+        <div id="account-list" role="radiogroup" aria-label="Account"></div>
+        <details id="forget">
+          <summary>Forget</summary>
+          <div id="forget-list"></div>
+        </details>
+        <p class="caption">To add one: claude, then /login</p>
+        <p class="caption">Restart open Claude Code sessions after switching</p>
+        <hr>
+      </div>
+      <label class="check"><input id="login" type="checkbox"> Open at login</label>
+      <hr>
+      <button id="quit" type="button" class="item">Quit</button>
+    </section>
+  </main>
+</body>
+</html>

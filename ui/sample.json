@@ -1,0 +1,13 @@
+{
+  "rows": [
+    { "title": "Session", "percent": 34, "reset": "resets in 2h 30m · Mon, 30 Nov at 12:24", "projection": { "kind": "lasts", "text": "At this pace: lasts, about 68% at reset" } },
+    { "title": "Weekly", "percent": 58, "reset": "resets in 3d 16h · Fri, 4 Dec at 01:54", "projection": { "kind": "runsOut", "text": "At this pace: runs out Wed, 2 Dec at 19:50" } },
+    { "title": "Weekly · Fable", "percent": 12, "reset": "resets in 3d 16h · Fri, 4 Dec at 01:54", "projection": { "kind": "lasts", "text": "At this pace: lasts, about 25% at reset" } }
+  ],
+  "error": null,
+  "updated": "09:54",
+  "accounts": ["ana@example.com", "leo@example.com"],
+  "active": "ana@example.com",
+  "opensAtLogin": true,
+  "menuBar": "⚠︎ 34% · 58%"
+}
