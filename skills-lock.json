@@ -1,0 +1,12 @@
+{
+  "version": 2,
+  "skills": {
+    "github-pr-merge": {
+      "source": "fvadicamo/dev-agent-skills",
+      "commit": "8e710c57b4aa34fec63752ccf04a47adb4a8be65",
+      "sourceType": "github",
+      "skillPath": "plugins/github-workflow/skills/github-pr-merge/SKILL.md",
+      "computedHash": "8992942ec06f058777e08d83a934e4126b135d2b3cbf4a8c3d3758a369f84f82"
+    }
+  }
+}
