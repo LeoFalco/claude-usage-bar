@@ -90,7 +90,9 @@ npx @tauri-apps/cli@^2 build                      # builds the app for this syst
 
 ## Releases
 
-CI runs the tests and builds the app on macOS, Windows and Linux on every push to main and every pull request. Pushing a tag `vX.Y.Z` builds a universal macOS app, Windows x64 and arm64 exes and a Linux AppImage and `.deb`, and publishes them as a GitHub release.
+CI runs the tests and builds the app on macOS, Windows and Linux on every push to main and every pull request.
+
+Every merge to main releases on its own, versioned by the PR title ([Conventional Commits](https://www.conventionalcommits.org)): `feat!:` or a `BREAKING CHANGE` bumps the major, `feat:` the minor, `fix:` and `perf:` the patch; `docs:`, `chore:`, `ci:`, `test:` and `refactor:` release nothing. A release holds a universal macOS app, Windows x64 and arm64 exes and a Linux AppImage and `.deb`. Pushing a `vX.Y.Z` tag by hand still releases that exact version.
 
 ## License
 
