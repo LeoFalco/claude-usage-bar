@@ -72,6 +72,9 @@ jobs:
         shell: bash
         env:
           TAG: ${{ needs.version.outputs.tag }}
+          # Signs the update packages; the public half is in tauri.conf.json.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           version="${TAG#v}"
           cli() { npx --yes @tauri-apps/cli@^2 build --target ${{ matrix.target }} --config "{\"version\":\"$version\"}" "$@"; }
@@ -80,13 +83,18 @@ jobs:
           case "$RUNNER_OS" in
             macOS)
               cli --bundles app
-              ditto -c -k --keepParent "$out/bundle/macos/Claude Usage Bar.app" assets/ClaudeUsageBar-macos.zip ;;
+              ditto -c -k --keepParent "$out/bundle/macos/Claude Usage Bar.app" assets/ClaudeUsageBar-macos.zip
+              cp "$out/bundle/macos/Claude Usage Bar.app.tar.gz" assets/ClaudeUsageBar-macos.app.tar.gz
+              cp "$out/bundle/macos/Claude Usage Bar.app.tar.gz.sig" assets/ClaudeUsageBar-macos.app.tar.gz.sig ;;
             Windows)
-              cli --no-bundle
-              pwsh -c "Compress-Archive -Path '$out/ClaudeUsageBar.exe' -DestinationPath assets/ClaudeUsageBar-windows-${{ matrix.arch }}.zip" ;;
+              # The updater only replaces an app installed by its installer, so Windows ships the NSIS setup.
+              cli --bundles nsis
+              cp "$out"/bundle/nsis/*-setup.exe assets/ClaudeUsageBar-windows-${{ matrix.arch }}-setup.exe
+              cp "$out"/bundle/nsis/*-setup.exe.sig assets/ClaudeUsageBar-windows-${{ matrix.arch }}-setup.exe.sig ;;
             Linux)
               cli --bundles deb,appimage
               cp "$out"/bundle/appimage/*.AppImage assets/ClaudeUsageBar-linux-x86_64.AppImage
+              cp "$out"/bundle/appimage/*.AppImage.sig assets/ClaudeUsageBar-linux-x86_64.AppImage.sig
               cp "$out"/bundle/deb/*.deb assets/ClaudeUsageBar-linux-amd64.deb ;;
           esac
       - uses: actions/upload-artifact@v4
@@ -104,6 +112,21 @@ jobs:
           pattern: assets-*
           merge-multiple: true
           path: assets
+      - name: Update feed
+        # latest.json is what installed apps poll (releases/latest/download/latest.json).
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
+          entry() { jq -n --arg s "$(cat "assets/$1.sig")" --arg u "$base/$1" '{signature: $s, url: $u}'; }
+          jq -n --arg v "${TAG#v}" --arg d "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --argjson mac "$(entry ClaudeUsageBar-macos.app.tar.gz)" \
+            --argjson wx "$(entry ClaudeUsageBar-windows-x64-setup.exe)" \
+            --argjson wa "$(entry ClaudeUsageBar-windows-arm64-setup.exe)" \
+            --argjson lx "$(entry ClaudeUsageBar-linux-x86_64.AppImage)" \
+            '{version: $v, pub_date: $d, platforms: {"darwin-aarch64": $mac, "darwin-x86_64": $mac,
+              "windows-x86_64": $wx, "windows-aarch64": $wa, "linux-x86_64": $lx}}' > assets/latest.json
+          cat assets/latest.json
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}

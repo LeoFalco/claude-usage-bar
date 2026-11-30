@@ -28,14 +28,19 @@ use usage::{UsageRow, AlertLevel, Projection};
 const TRAY: &str = "main";
 const PANEL: &str = "panel";
 const REFRESH_EVERY: Duration = Duration::from_secs(300);
+const UPDATE_EVERY: Duration = Duration::from_secs(6 * 3600);
 
 /// What the app remembers between runs, in its data folder as state.json.
+/// `default`: a field added in a later version reads as empty instead of resetting the whole file.
 #[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
 struct AppState {
     did_set_up_login_item: bool,
     // shortcut: keys are never pruned; a few per week, fine for years.
     sent_alerts: BTreeSet<String>,
     saved_accounts: Vec<String>,
+    /// Version that installed an update, so the next launch can say it was updated.
+    updated_from: Option<String>,
 }
 
 struct Model {
@@ -43,6 +48,8 @@ struct Model {
     error: Option<String>,
     updated_at: Option<DateTime<Utc>>,
     active: Option<String>,
+    /// One-line message for the panel, such as "Updated to v1.2.0".
+    notice: Option<String>,
     /// `--demo`: sample data, no credentials, no network, for screenshots without real accounts.
     demo: bool,
     state: AppState,
@@ -94,6 +101,7 @@ impl Model {
         json!({
             "rows": rows,
             "error": self.error,
+            "notice": self.notice,
             "updated": self.updated_at.map(|d| d.with_timezone(&Local).format("%H:%M").to_string()),
             "accounts": self.state.saved_accounts,
             "active": self.active,
@@ -114,9 +122,8 @@ fn demo_rows() -> Vec<UsageRow> {
 }
 
 /// Err carries the message and, on HTTP 429, how long to wait before trying again.
-fn fetch_usage(store: &Store) -> Result<Vec<UsageRow>, (String, Option<f64>)> {
-    let token = store
-        .active_credentials()
+fn fetch_usage(credentials: Option<String>) -> Result<Vec<UsageRow>, (String, Option<f64>)> {
+    let token = credentials
         .and_then(|c| usage::access_token(&c))
         .ok_or(("Not logged in: run claude and /login".to_string(), None))?;
     let response = ureq::get("https://api.anthropic.com/api/oauth/usage")
@@ -145,24 +152,30 @@ fn opens_at_login(app: &AppHandle) -> bool {
 }
 
 fn publish(app: &AppHandle) {
-    let model = app.state::<Mutex<Model>>();
-    let model = model.lock().unwrap();
-    let opens = model.demo || opens_at_login(app);
-    let _ = app.emit("view", model.view(opens));
+    let opens = opens_at_login(app);
+    // Read the model, then let go of the lock before touching the tray or the page: those calls wait
+    // for the main thread, which can itself be waiting for this lock in a command (a deadlock otherwise).
+    let (view, text, _icon) = {
+        let model = app.state::<Mutex<Model>>();
+        let model = model.lock().unwrap();
+        let failed = model.error.is_some() && model.rows.is_empty();
+        let top = model.rows.iter().map(|r| usage::round(r.percent)).max();
+        (model.view(model.demo || opens), model.menu_bar_text(), (top, failed))
+    };
+    let _ = app.emit("view", view);
     if let Some(tray) = app.tray_by_id(TRAY) {
-        let text = model.menu_bar_text();
         let _ = tray.set_tooltip(Some(&text));
         #[cfg(target_os = "macos")]
         let _ = tray.set_title(Some(&text));
         #[cfg(not(target_os = "macos"))]
         {
-            let top = model.rows.iter().map(|r| usage::round(r.percent)).max();
-            let digits = match (model.error.is_some() && model.rows.is_empty(), top) {
+            let (top, failed) = _icon;
+            let digits = match (failed, top) {
                 (true, _) => "!".to_string(),
                 (_, Some(p)) => p.min(999).to_string(),
                 (_, None) => "-".to_string(),
             };
-            let pixels = tray_icon::render(&digits, tray_icon::color(top, model.error.is_some() && model.rows.is_empty()));
+            let pixels = tray_icon::render(&digits, tray_icon::color(top, failed));
             let _ = tray.set_icon(Some(Image::new_owned(pixels, tray_icon::SIZE, tray_icon::SIZE)));
             // Shown next to the icon by AppIndicator hosts (Ubuntu); ignored elsewhere.
             #[cfg(target_os = "linux")]
@@ -185,8 +198,10 @@ fn refresh(app: &AppHandle) {
         model.save_state();
     }
     // The network call runs without the lock, so the panel stays responsive.
-    let result = fetch_usage(&state.lock().unwrap().store);
+    let credentials = state.lock().unwrap().store.active_credentials();
+    let result = fetch_usage(credentials);
     let mut retry_after = None;
+    let mut fresh = Vec::new();
     {
         let mut model = state.lock().unwrap();
         match result {
@@ -194,12 +209,11 @@ fn refresh(app: &AppHandle) {
                 model.rows = rows;
                 model.error = None;
                 model.updated_at = Some(Utc::now());
-                let fresh: Vec<_> = usage::alerts(&model.rows, Utc::now())
+                fresh = usage::alerts(&model.rows, Utc::now())
                     .into_iter()
                     .filter(|a| !model.state.sent_alerts.contains(&a.key))
                     .collect();
                 for alert in &fresh {
-                    let _ = app.notification().builder().title(&alert.title).body(&alert.body).show();
                     model.state.sent_alerts.insert(alert.key.clone());
                 }
                 if !fresh.is_empty() {
@@ -212,6 +226,9 @@ fn refresh(app: &AppHandle) {
             }
         }
     }
+    for alert in &fresh {
+        let _ = app.notification().builder().title(&alert.title).body(&alert.body).show();
+    }
     publish(app);
     // The usage endpoint rate-limits per account; retry when it says so instead of waiting the full 5 min.
     if let Some(wait) = retry_after {
@@ -221,6 +238,36 @@ fn refresh(app: &AppHandle) {
             refresh(&app);
         });
     }
+}
+
+/// Checks the GitHub release feed; installs a newer signed build and restarts once the panel is
+/// closed, so it never vanishes under the user's cursor. Windows' installer closes the app itself.
+fn update_if_available(app: &AppHandle) {
+    use tauri_plugin_updater::UpdaterExt;
+    let Ok(updater) = app.updater() else { return };
+    let update = match tauri::async_runtime::block_on(updater.check()) {
+        Ok(Some(update)) => update,
+        Ok(None) => return,
+        Err(e) => return eprintln!("update check failed: {e}"),
+    };
+    let current = app.package_info().version.to_string();
+    let model = app.state::<Mutex<Model>>();
+    {
+        let mut model = model.lock().unwrap();
+        model.state.updated_from = Some(current);
+        model.save_state();
+    }
+    if let Err(e) = tauri::async_runtime::block_on(update.download_and_install(|_, _| {}, || {})) {
+        eprintln!("update to {} failed: {e}", update.version);
+        let mut model = model.lock().unwrap();
+        model.state.updated_from = None;
+        model.save_state();
+        return;
+    }
+    while app.get_webview_window(PANEL).and_then(|w| w.is_visible().ok()).unwrap_or(false) {
+        std::thread::sleep(Duration::from_secs(30));
+    }
+    app.restart();
 }
 
 fn refresh_in_background(app: &AppHandle) {
@@ -256,8 +303,9 @@ fn toggle_panel(app: &AppHandle) {
 
 #[tauri::command]
 fn get_view(app: AppHandle, model: State<Mutex<Model>>) -> Value {
+    let opens = opens_at_login(&app);
     let model = model.lock().unwrap();
-    model.view(model.demo || opens_at_login(&app))
+    model.view(model.demo || opens)
 }
 
 #[tauri::command]
@@ -346,6 +394,7 @@ fn main() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
         .plugin(tauri_plugin_positioner::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             get_view, refresh_now, switch_account, forget_account, set_open_at_login, resize_panel, hide_panel, quit
         ])
@@ -376,13 +425,27 @@ fn main() {
                 error: None,
                 updated_at: demo.then(Utc::now),
                 active: demo.then(|| "ana@example.com".to_string()),
+                notice: None,
                 demo,
                 state,
                 state_path,
                 store: Store { data_dir, claude_dir, claude_json },
             };
+            let version = app.package_info().version.to_string();
+            let mut model = model;
+            if let Some(from) = model.state.updated_from.take() {
+                if from != version {
+                    let text = format!("Updated to v{version}");
+                    let _ = app.notification().builder().title("Claude Usage Bar").body(&text).show();
+                    model.notice = Some(text);
+                }
+            }
             model.save_state();
             app.manage(Mutex::new(model));
+            // Points an enabled login item at this copy, in case an update or a reinstall moved it.
+            if !demo && app.autolaunch().is_enabled().unwrap_or(false) {
+                let _ = app.autolaunch().enable();
+            }
 
             let open = MenuItem::with_id(app, "open", "Open panel", true, None::<&str>)?;
             let refresh_item = MenuItem::with_id(app, "refresh", "Refresh", true, None::<&str>)?;
@@ -415,6 +478,15 @@ fn main() {
                 refresh(&handle);
                 std::thread::sleep(REFRESH_EVERY);
             });
+            // Development builds (0.0.0) and the demo never replace themselves with a release.
+            if !demo && version != "0.0.0" {
+                let handle = app.handle().clone();
+                std::thread::spawn(move || loop {
+                    std::thread::sleep(Duration::from_secs(10));
+                    update_if_available(&handle);
+                    std::thread::sleep(UPDATE_EVERY);
+                });
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
