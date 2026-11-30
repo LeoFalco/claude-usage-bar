@@ -54,6 +54,9 @@ struct PanelView: View {
                 }
             }
             if let error = model.error { Text(error).foregroundStyle(.red) }
+            if model.accounts.count > 1, let email = model.activeEmail {
+                Text(email).font(.caption).foregroundStyle(.secondary)
+            }
             Divider()
             HStack {
                 if let updated = model.updatedAt {
@@ -64,6 +67,24 @@ struct PanelView: View {
                 Button("Refresh") { Task { await model.refresh() } }.keyboardShortcut("r")
                 Button("") { NSApplication.shared.terminate(nil) }.keyboardShortcut("q").hidden().frame(width: 0)
                 Menu {
+                    if !model.accounts.isEmpty {
+                        Section("Account") {
+                            ForEach(model.accounts, id: \.self) { email in
+                                Toggle(email, isOn: Binding(
+                                    get: { email == model.activeEmail },
+                                    set: { if $0 { Task { await model.switchAccount(to: email) } } }))
+                            }
+                            Menu("Forget") {
+                                ForEach(model.accounts.filter { $0 != model.activeEmail }, id: \.self) { email in
+                                    Button(email) { model.forgetAccount(email) }
+                                }
+                            }
+                            .disabled(model.accounts.count < 2)
+                            Text("To add one: claude, then /login")
+                            Text("Restart open Claude Code sessions after switching")
+                        }
+                        Divider()
+                    }
                     Toggle("Open at login", isOn: Binding(get: { model.opensAtLogin }, set: { model.setOpensAtLogin($0) }))
                     Divider()
                     Button("Quit") { NSApplication.shared.terminate(nil) }
@@ -87,6 +108,8 @@ final class UsageModel: ObservableObject {
     @Published var error: String?
     @Published var updatedAt: Date?
     @Published var opensAtLogin = SMAppService.mainApp.status == .enabled
+    @Published var accounts: [String] = []
+    @Published var activeEmail: String?
     private var timer: Timer?
 
     /// Static model with fixed data, for the README screenshot.
@@ -126,7 +149,24 @@ final class UsageModel: ObservableObject {
         return (alertLevel == .none ? "✳︎ " : "⚠︎ ") + usage.menuBarTitle
     }
 
+    func switchAccount(to email: String) async {
+        do {
+            try AccountStore.switchTo(email)
+            usage = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
+        await refresh()
+    }
+
+    func forgetAccount(_ email: String) {
+        AccountStore.forget(email)
+        accounts = AccountStore.savedEmails
+    }
+
     func refresh() async {
+        activeEmail = AccountStore.saveActive()
+        accounts = AccountStore.savedEmails
         do {
             usage = try await fetchUsage()
             error = nil
@@ -156,20 +196,10 @@ func fetchUsage() async throws -> Usage {
     return try Usage.decode(data)
 }
 
-/// Claude Code keeps its OAuth credentials in the login Keychain on macOS. Reading through
-/// /usr/bin/security reuses the item's existing ACL, so there is no extra Keychain prompt.
+/// Claude Code keeps its OAuth credentials in the login Keychain on macOS.
 func readToken() -> String? {
-    let process = Process()
-    process.executableURL = URL(fileURLWithPath: "/usr/bin/security")
-    process.arguments = ["find-generic-password", "-s", "Claude Code-credentials", "-w"]
-    let pipe = Pipe()
-    process.standardOutput = pipe
-    process.standardError = FileHandle.nullDevice
-    if (try? process.run()) != nil {
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        if process.terminationStatus == 0, let token = accessToken(fromCredentials: data) { return token }
-    }
+    if let data = AccountStore.readKeychain(service: AccountStore.claudeService, account: nil),
+       let token = accessToken(fromCredentials: data) { return token }
     let file = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/.credentials.json")
     return (try? Data(contentsOf: file)).flatMap(accessToken(fromCredentials:))
 }

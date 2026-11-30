@@ -21,6 +21,14 @@ The menu bar shows `✳︎` followed by the highest session % and the highest we
 - **Menu bar**: when a limit's pace runs out before its reset, `✳︎` turns into `⚠︎` in orange; from 90% used it turns red. Otherwise it stays monochrome like the other menu bar icons.
 - **Notifications**: a macOS notification when a limit's pace runs out before reset, and another when it passes 90%. Each is sent once per limit window, also across restarts. macOS asks for permission the first time.
 
+### Accounts
+
+If you use more than one Claude account, switch the one Claude Code is logged in with from the gear menu, under Account. Switching is always your click: the app never rotates accounts on its own.
+
+- Every refresh keeps a copy of the active login in your Keychain (item `Claude Usage Bar account`, one per e-mail). To add an account, run `claude`, then `/login` with it.
+- Switching swaps the `Claude Code-credentials` Keychain item and `oauthAccount` in `~/.claude.json`. Restart open Claude Code sessions afterwards; a session still running on the old account can write its login back.
+- Forget, under Account, deletes the saved copy of an account that is not active.
+
 ## Install
 
 ```bash
