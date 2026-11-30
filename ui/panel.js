@@ -3,6 +3,7 @@
 const tauri = window.__TAURI__;
 const call = (command, args) => (tauri ? tauri.core.invoke(command, args) : Promise.resolve());
 const $ = (id) => document.getElementById(id);
+if (tauri && /Mac/.test(navigator.platform)) document.documentElement.classList.add("mac");
 let view = null;
 
 function el(tag, className, text) {
@@ -38,7 +39,7 @@ function render(next) {
   $("notice").textContent = view.notice || "";
   $("email").hidden = !(view.accounts.length > 1 && view.active);
   $("email").textContent = view.active || "";
-  $("updated").textContent = view.updated ? `Updated ${view.updated}` : "";
+  $("updated").textContent = [view.version && `v${view.version}`, view.updated && `Updated ${view.updated}`].filter(Boolean).join(" · ");
   $("login").checked = view.opensAtLogin;
 
   $("accounts").hidden = view.accounts.length === 0;

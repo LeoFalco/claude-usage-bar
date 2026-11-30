@@ -5,6 +5,7 @@
     { "title": "Weekly · Fable", "percent": 12, "reset": "resets in 3d 16h · Fri, 4 Dec at 01:54", "projection": { "kind": "lasts", "text": "At this pace: lasts, about 25% at reset" } }
   ],
   "error": null,
+  "version": "1.1.1",
   "updated": "09:54",
   "accounts": ["ana@example.com", "leo@example.com"],
   "active": "ana@example.com",
