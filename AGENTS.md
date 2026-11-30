@@ -4,13 +4,17 @@ Instructions for AI agents (Claude Code, Codex and others) working in this repos
 
 ## Commands
 
+One codebase for macOS, Windows and Linux: Tauri, logic in Rust (`src-tauri/src`), panel in HTML (`ui/`).
+
 ```bash
-swift build                     # compile
-swift test                      # needs Xcode (XCTest); without it, CI is where the tests run
-scripts/bundle.sh               # builds "dist/Claude Usage Bar.app"
-.build/debug/ClaudeUsageBar --snapshot docs/screenshot.png   # renders the panel offscreen with sample data
-open -n "dist/Claude Usage Bar.app" --args --demo            # runs the real menu bar app on sample data
+cargo test --manifest-path src-tauri/Cargo.toml   # tests; on macOS the file-based account switch is skipped, CI runs it on Linux and Windows
+npx @tauri-apps/cli@^2 dev                        # runs the app
+npx @tauri-apps/cli@^2 build --bundles app        # builds the macOS app (deb,appimage on Linux, --no-bundle on Windows)
+"src-tauri/target/release/bundle/macos/Claude Usage Bar.app/Contents/MacOS/ClaudeUsageBar" --demo   # the real app on sample data
+python3 -m http.server -d ui 8765                 # the panel alone with ui/sample.json; add ?options for the gear section
 ```
+
+Logic stays in Rust: the page only lays out the `view` the app sends.
 
 ## Pull requests need evidence
 
@@ -22,8 +26,8 @@ Every PR shows how the change works, not only that it compiles:
 
 The repository is public, so a screenshot never shows a real account, e-mail or usage:
 
-- The panel comes from `--snapshot`, which renders offscreen with sample data.
-- Anything that needs a click (the gear menu, a menu bar state) comes from the app started with `--demo`, which uses sample data and never touches the Keychain.
-- New UI that neither covers gets sample data in `Snapshot.swift` or in the `--demo` model, not a screenshot of the real app.
+- The panel comes from `ui/index.html` served locally, which shows `ui/sample.json`; take it at 2x, in dark and light.
+- The menu bar or tray comes from the app started with `--demo`, which uses sample data and never touches credentials or the network.
+- New UI that neither covers gets sample data in `ui/sample.json` or in the `--demo` model, not a screenshot of the real app.
 
 Save screenshots in `docs/` on the PR branch and embed them with the raw URL at the commit SHA, which keeps working after the branch is deleted. An image the README shows is regenerated in the same PR.

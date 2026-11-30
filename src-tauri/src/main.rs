@@ -1,0 +1,434 @@
+// No console window behind the tray app on Windows.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod accounts;
+// Windows and Linux only: macOS shows the text title instead of an icon.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+mod tray_icon;
+mod usage;
+
+use accounts::Store;
+use chrono::{DateTime, Local, TimeDelta, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::Duration;
+#[cfg(not(target_os = "macos"))]
+use tauri::image::Image;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, LogicalSize, Manager, RunEvent, State, WindowEvent};
+use tauri_plugin_autostart::ManagerExt;
+use tauri_plugin_notification::NotificationExt;
+use tauri_plugin_positioner::{Position, WindowExt};
+use usage::{UsageRow, AlertLevel, Projection};
+
+const TRAY: &str = "main";
+const PANEL: &str = "panel";
+const REFRESH_EVERY: Duration = Duration::from_secs(300);
+
+/// What the app remembers between runs, in its data folder as state.json.
+#[derive(Serialize, Deserialize, Default)]
+struct AppState {
+    did_set_up_login_item: bool,
+    // shortcut: keys are never pruned; a few per week, fine for years.
+    sent_alerts: BTreeSet<String>,
+    saved_accounts: Vec<String>,
+}
+
+struct Model {
+    rows: Vec<UsageRow>,
+    error: Option<String>,
+    updated_at: Option<DateTime<Utc>>,
+    active: Option<String>,
+    /// `--demo`: sample data, no credentials, no network, for screenshots without real accounts.
+    demo: bool,
+    state: AppState,
+    state_path: PathBuf,
+    store: Store,
+}
+
+impl Model {
+    fn save_state(&self) {
+        // The demo's sample accounts must never reach the real state file.
+        if self.demo {
+            return;
+        }
+        if let Ok(data) = serde_json::to_string(&self.state) {
+            let _ = accounts::write_private(&self.state_path, &data);
+        }
+    }
+
+    fn alert_level(&self) -> AlertLevel {
+        let now = Utc::now();
+        self.rows.iter().map(|r| usage::alert_level(r, now)).max().unwrap_or(AlertLevel::None)
+    }
+
+    fn menu_bar_text(&self) -> String {
+        if self.rows.is_empty() {
+            return if self.error.is_some() { "⚠︎".into() } else { "✳︎ …".into() };
+        }
+        let mark = if self.alert_level() == AlertLevel::None { "✳︎" } else { "⚠︎" };
+        format!("{mark} {}", usage::menu_bar_title(&self.rows))
+    }
+
+    /// Everything the panel shows, already formatted: the page only lays it out.
+    fn view(&self, opens_at_login: bool) -> Value {
+        let now = Utc::now();
+        let rows: Vec<Value> = self
+            .rows
+            .iter()
+            .map(|row| {
+                let percent = usage::round(row.percent);
+                let reset = row.resets_at.map(|d| format!("{} · {}", usage::reset_description(Some(d), now), usage::when(d)));
+                let projection = match usage::projection(row, now) {
+                    Some(Projection::Lasts(p)) => json!({"kind": "lasts", "text": format!("At this pace: lasts, about {}% at reset", usage::round(p))}),
+                    Some(Projection::RunsOut(d)) => json!({"kind": "runsOut", "text": format!("At this pace: runs out {}", usage::when(d))}),
+                    None => Value::Null,
+                };
+                json!({"title": row.title, "percent": percent, "reset": reset, "projection": projection})
+            })
+            .collect();
+        json!({
+            "rows": rows,
+            "error": self.error,
+            "updated": self.updated_at.map(|d| d.with_timezone(&Local).format("%H:%M").to_string()),
+            "accounts": self.state.saved_accounts,
+            "active": self.active,
+            "opensAtLogin": opens_at_login,
+            "menuBar": self.menu_bar_text(),
+        })
+    }
+}
+
+fn demo_rows() -> Vec<UsageRow> {
+    let now = Utc::now();
+    let at = |hours: f64| Some(now + TimeDelta::seconds((hours * 3600.0) as i64));
+    vec![
+        UsageRow::new("session", "Session", 34.0, at(2.5)),
+        UsageRow::new("weekly", "Weekly", 58.0, at(88.0)),
+        UsageRow::new("weekly", "Weekly · Fable", 12.0, at(88.0)),
+    ]
+}
+
+/// Err carries the message and, on HTTP 429, how long to wait before trying again.
+fn fetch_usage(store: &Store) -> Result<Vec<UsageRow>, (String, Option<f64>)> {
+    let token = store
+        .active_credentials()
+        .and_then(|c| usage::access_token(&c))
+        .ok_or(("Not logged in: run claude and /login".to_string(), None))?;
+    let response = ureq::get("https://api.anthropic.com/api/oauth/usage")
+        .set("Authorization", &format!("Bearer {token}"))
+        .set("anthropic-beta", "oauth-2025-04-20")
+        .timeout(Duration::from_secs(30))
+        .call();
+    match response {
+        Ok(response) => {
+            let body = response.into_string().map_err(|e| (e.to_string(), None))?;
+            usage::decode(&body).map_err(|e| (format!("Unexpected response: {e}"), None))
+        }
+        // shortcut: no token refresh of our own; Claude Code refreshes it on its next run. Upgrade if expired tokens become common.
+        Err(ureq::Error::Status(401, _)) => Err(("Token expired: open Claude Code once to refresh it".into(), None)),
+        Err(ureq::Error::Status(429, response)) => {
+            let wait = response.header("Retry-After").and_then(|v| v.trim().parse::<f64>().ok()).unwrap_or(60.0);
+            Err((format!("Rate limited, retrying in {}s", wait as i64), Some(wait)))
+        }
+        Err(ureq::Error::Status(code, _)) => Err((format!("API returned HTTP {code}"), None)),
+        Err(e) => Err((e.to_string(), None)),
+    }
+}
+
+fn opens_at_login(app: &AppHandle) -> bool {
+    app.autolaunch().is_enabled().unwrap_or(false)
+}
+
+fn publish(app: &AppHandle) {
+    let model = app.state::<Mutex<Model>>();
+    let model = model.lock().unwrap();
+    let opens = model.demo || opens_at_login(app);
+    let _ = app.emit("view", model.view(opens));
+    if let Some(tray) = app.tray_by_id(TRAY) {
+        let text = model.menu_bar_text();
+        let _ = tray.set_tooltip(Some(&text));
+        #[cfg(target_os = "macos")]
+        let _ = tray.set_title(Some(&text));
+        #[cfg(not(target_os = "macos"))]
+        {
+            let top = model.rows.iter().map(|r| usage::round(r.percent)).max();
+            let digits = match (model.error.is_some() && model.rows.is_empty(), top) {
+                (true, _) => "!".to_string(),
+                (_, Some(p)) => p.min(999).to_string(),
+                (_, None) => "-".to_string(),
+            };
+            let pixels = tray_icon::render(&digits, tray_icon::color(top, model.error.is_some() && model.rows.is_empty()));
+            let _ = tray.set_icon(Some(Image::new_owned(pixels, tray_icon::SIZE, tray_icon::SIZE)));
+            // Shown next to the icon by AppIndicator hosts (Ubuntu); ignored elsewhere.
+            #[cfg(target_os = "linux")]
+            let _ = tray.set_title(Some(&text));
+        }
+    }
+}
+
+fn refresh(app: &AppHandle) {
+    let state = app.state::<Mutex<Model>>();
+    if state.lock().unwrap().demo {
+        state.lock().unwrap().updated_at = Some(Utc::now());
+        return publish(app);
+    }
+    {
+        let mut model = state.lock().unwrap();
+        let Model { store, state, .. } = &mut *model;
+        let active = store.save_active(&mut state.saved_accounts);
+        model.active = active;
+        model.save_state();
+    }
+    // The network call runs without the lock, so the panel stays responsive.
+    let result = fetch_usage(&state.lock().unwrap().store);
+    let mut retry_after = None;
+    {
+        let mut model = state.lock().unwrap();
+        match result {
+            Ok(rows) => {
+                model.rows = rows;
+                model.error = None;
+                model.updated_at = Some(Utc::now());
+                let fresh: Vec<_> = usage::alerts(&model.rows, Utc::now())
+                    .into_iter()
+                    .filter(|a| !model.state.sent_alerts.contains(&a.key))
+                    .collect();
+                for alert in &fresh {
+                    let _ = app.notification().builder().title(&alert.title).body(&alert.body).show();
+                    model.state.sent_alerts.insert(alert.key.clone());
+                }
+                if !fresh.is_empty() {
+                    model.save_state();
+                }
+            }
+            Err((message, wait)) => {
+                model.error = Some(message);
+                retry_after = wait;
+            }
+        }
+    }
+    publish(app);
+    // The usage endpoint rate-limits per account; retry when it says so instead of waiting the full 5 min.
+    if let Some(wait) = retry_after {
+        let app = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs_f64(wait.max(0.0) + 1.0));
+            refresh(&app);
+        });
+    }
+}
+
+fn refresh_in_background(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || refresh(&app));
+}
+
+fn show_panel(app: &AppHandle) {
+    let Some(window) = app.get_webview_window(PANEL) else { return };
+    #[cfg(target_os = "macos")]
+    let placed = window.move_window(Position::TrayCenter);
+    #[cfg(target_os = "windows")]
+    let placed = window.move_window(Position::TrayBottomCenter);
+    // Linux trays do not report where the icon is.
+    #[cfg(target_os = "linux")]
+    let placed: Result<(), ()> = Err(());
+    if placed.is_err() {
+        let _ = window.move_window(Position::TopRight);
+    }
+    let _ = window.show();
+    let _ = window.set_focus();
+    refresh_in_background(app);
+}
+
+fn toggle_panel(app: &AppHandle) {
+    match app.get_webview_window(PANEL) {
+        Some(window) if window.is_visible().unwrap_or(false) => {
+            let _ = window.hide();
+        }
+        _ => show_panel(app),
+    }
+}
+
+#[tauri::command]
+fn get_view(app: AppHandle, model: State<Mutex<Model>>) -> Value {
+    let model = model.lock().unwrap();
+    model.view(model.demo || opens_at_login(&app))
+}
+
+#[tauri::command]
+fn refresh_now(app: AppHandle) {
+    refresh_in_background(&app);
+}
+
+#[tauri::command]
+fn switch_account(app: AppHandle, model: State<Mutex<Model>>, email: String) {
+    {
+        let mut model = model.lock().unwrap();
+        if model.demo {
+            model.active = Some(email);
+        } else {
+            let Model { store, state, .. } = &mut *model;
+            let result = store.switch_to(&email, &mut state.saved_accounts);
+            model.save_state();
+            match result {
+                Ok(()) => {
+                    model.rows.clear();
+                    model.active = Some(email);
+                }
+                Err(e) => model.error = Some(e),
+            }
+        }
+    }
+    publish(&app);
+    refresh_in_background(&app);
+}
+
+#[tauri::command]
+fn forget_account(app: AppHandle, model: State<Mutex<Model>>, email: String) {
+    {
+        let mut model = model.lock().unwrap();
+        if model.active.as_deref() == Some(email.as_str()) {
+            return;
+        }
+        if model.demo {
+            model.state.saved_accounts.retain(|e| *e != email);
+        } else {
+            let Model { store, state, .. } = &mut *model;
+            store.forget(&email, &mut state.saved_accounts);
+            model.save_state();
+        }
+    }
+    publish(&app);
+}
+
+#[tauri::command]
+fn set_open_at_login(app: AppHandle, model: State<Mutex<Model>>, on: bool) {
+    if !model.lock().unwrap().demo {
+        let manager = app.autolaunch();
+        let result = if on { manager.enable() } else { manager.disable() };
+        if let Err(e) = result {
+            model.lock().unwrap().error = Some(format!("Open at login: {e}"));
+        }
+    }
+    publish(&app);
+}
+
+/// The page measures its content and the window follows, so the panel has no scroll bar.
+#[tauri::command]
+fn resize_panel(app: AppHandle, height: f64) {
+    if let Some(window) = app.get_webview_window(PANEL) {
+        let _ = window.set_size(LogicalSize::new(300.0, height.clamp(80.0, 800.0)));
+    }
+}
+
+#[tauri::command]
+fn hide_panel(app: AppHandle) {
+    if let Some(window) = app.get_webview_window(PANEL) {
+        let _ = window.hide();
+    }
+}
+
+#[tauri::command]
+fn quit(app: AppHandle) {
+    app.exit(0);
+}
+
+fn main() {
+    let demo = std::env::args().any(|a| a == "--demo");
+    let app = tauri::Builder::default()
+        // A second launch opens the panel of the first instead of adding another icon.
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| show_panel(app)))
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
+        .plugin(tauri_plugin_positioner::init())
+        .invoke_handler(tauri::generate_handler![
+            get_view, refresh_now, switch_account, forget_account, set_open_at_login, resize_panel, hide_panel, quit
+        ])
+        .setup(move |app| {
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+
+            let data_dir = app.path().app_data_dir()?;
+            let home = app.path().home_dir()?;
+            let config_dir = std::env::var("CLAUDE_CONFIG_DIR").ok();
+            let claude_dir = usage::claude_dir(config_dir.as_deref(), &home);
+            // Claude Code keeps .claude.json next to its folder, or inside CLAUDE_CONFIG_DIR when set.
+            let claude_json = match config_dir.as_deref() {
+                Some(dir) if !dir.is_empty() => claude_dir.join(".claude.json"),
+                _ => home.join(".claude.json"),
+            };
+            let state_path = data_dir.join("state.json");
+            let mut state: AppState = std::fs::read_to_string(&state_path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+            if demo {
+                state = AppState { saved_accounts: vec!["ana@example.com".into(), "leo@example.com".into()], ..Default::default() };
+            } else if !state.did_set_up_login_item {
+                // Opt in to launch at login on first run; afterwards the toggle decides.
+                state.did_set_up_login_item = true;
+                let _ = app.autolaunch().enable();
+            }
+            let model = Model {
+                rows: if demo { demo_rows() } else { Vec::new() },
+                error: None,
+                updated_at: demo.then(Utc::now),
+                active: demo.then(|| "ana@example.com".to_string()),
+                demo,
+                state,
+                state_path,
+                store: Store { data_dir, claude_dir, claude_json },
+            };
+            model.save_state();
+            app.manage(Mutex::new(model));
+
+            let open = MenuItem::with_id(app, "open", "Open panel", true, None::<&str>)?;
+            let refresh_item = MenuItem::with_id(app, "refresh", "Refresh", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&open, &refresh_item, &PredefinedMenuItem::separator(app)?, &quit_item])?;
+            let builder = TrayIconBuilder::with_id(TRAY)
+                .menu(&menu)
+                .show_menu_on_left_click(false)
+                .tooltip("Claude Usage Bar")
+                .on_menu_event(|app, event| match event.id().as_ref() {
+                    "open" => show_panel(app),
+                    "refresh" => refresh_in_background(app),
+                    "quit" => app.exit(0),
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    tauri_plugin_positioner::on_tray_event(tray.app_handle(), &event);
+                    if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+                        toggle_panel(tray.app_handle());
+                    }
+                });
+            #[cfg(target_os = "macos")]
+            let builder = builder.title("✳︎ …");
+            #[cfg(not(target_os = "macos"))]
+            let builder = builder.icon(Image::new_owned(tray_icon::render("-", tray_icon::color(None, false)), tray_icon::SIZE, tray_icon::SIZE));
+            builder.build(app)?;
+
+            let handle = app.handle().clone();
+            std::thread::spawn(move || loop {
+                refresh(&handle);
+                std::thread::sleep(REFRESH_EVERY);
+            });
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            // The panel behaves like a menu: it goes away when it loses focus.
+            if let WindowEvent::Focused(false) = event {
+                let _ = window.hide();
+            }
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building the app");
+    app.run(|_, event| {
+        // Hiding the panel must not quit a tray app; only Quit does.
+        if let RunEvent::ExitRequested { api, code: None, .. } = event {
+            api.prevent_exit();
+        }
+    });
+}

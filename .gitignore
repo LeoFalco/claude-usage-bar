@@ -1,7 +1,4 @@
-.build/
+src-tauri/target/
+src-tauri/gen/
 dist/
-.swiftpm/
-*.xcodeproj
 .DS_Store
-windows/**/bin/
-windows/**/obj/

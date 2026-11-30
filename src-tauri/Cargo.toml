@@ -1,0 +1,24 @@
+[package]
+name = "claude-usage-bar"
+version = "0.0.0"
+edition = "2021"
+description = "Tray app that shows your Claude plan usage"
+license = "MIT"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-notification = "2"
+tauri-plugin-autostart = "2"
+tauri-plugin-positioner = { version = "2", features = ["tray-icon"] }
+tauri-plugin-single-instance = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+chrono = "0.4"
+ureq = "2"
+
+[profile.release]
+strip = true
+lto = true
