@@ -22,7 +22,7 @@ jobs:
     outputs:
       tag: ${{ steps.next.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - id: next
@@ -56,7 +56,7 @@ jobs:
             target: x86_64-unknown-linux-gnu
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Linux build dependencies
         if: runner.os == 'Linux'
         run: |
@@ -97,7 +97,7 @@ jobs:
               cp "$out"/bundle/appimage/*.AppImage.sig assets/ClaudeUsageBar-linux-x86_64.AppImage.sig
               cp "$out"/bundle/deb/*.deb assets/ClaudeUsageBar-linux-amd64.deb ;;
           esac
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: assets-${{ matrix.target }}
           path: assets/*
@@ -106,8 +106,8 @@ jobs:
     needs: [version, build]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           pattern: assets-*
           merge-multiple: true

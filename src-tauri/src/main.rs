@@ -338,11 +338,16 @@ fn show_panel(app: &AppHandle) {
     }
 }
 
+/// When the panel last closed by losing focus. A click on the tray icon first takes the focus away
+/// (closing the panel) and only then arrives as a click; without this it reopened the panel.
+static HIDDEN_BY_BLUR: Mutex<Option<Instant>> = Mutex::new(None);
+
 fn toggle_panel(app: &AppHandle) {
     match app.get_webview_window(PANEL) {
         Some(window) if window.is_visible().unwrap_or(false) => {
             let _ = window.hide();
         }
+        _ if HIDDEN_BY_BLUR.lock().unwrap().is_some_and(|t| t.elapsed() < Duration::from_millis(300)) => {}
         _ => show_panel(app),
     }
 }
@@ -541,6 +546,7 @@ fn main() {
         .on_window_event(|window, event| {
             // The panel behaves like a menu: it goes away when it loses focus.
             if let WindowEvent::Focused(false) = event {
+                *HIDDEN_BY_BLUR.lock().unwrap() = Some(Instant::now());
                 let _ = window.hide();
             }
         })
