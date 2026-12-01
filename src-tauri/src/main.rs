@@ -358,7 +358,8 @@ fn show_panel(app: &AppHandle) {
     #[cfg(target_os = "macos")]
     let placed = window.move_window(Position::TrayCenter);
     #[cfg(target_os = "windows")]
-    let placed = window.move_window(Position::TrayBottomCenter);
+    // Above the icon; the plugin drops it below only when the taskbar is at the top.
+    let placed = window.move_window(Position::TrayCenter);
     // Linux trays do not report where the icon is.
     #[cfg(target_os = "linux")]
     let placed: Result<(), ()> = Err(());
