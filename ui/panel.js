@@ -67,9 +67,12 @@ function render(next) {
   fit();
 }
 
-// The window follows the content, so the panel never scrolls.
+// The window follows the content, so the panel never scrolls. offsetHeight rounds down, and at
+// 125% scaling the missing fraction of a pixel is enough for scroll bars, so round up instead.
 function fit() {
-  requestAnimationFrame(() => call("resize_panel", { height: document.querySelector("main").offsetHeight }));
+  requestAnimationFrame(() =>
+    call("resize_panel", { height: Math.ceil(document.querySelector("main").getBoundingClientRect().height) }),
+  );
 }
 
 function toggleOptions(open = $("options").hidden) {
