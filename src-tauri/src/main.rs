@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 #[cfg(not(target_os = "macos"))]
@@ -80,6 +81,8 @@ struct Model {
     version: String,
     /// One-line message for the panel, such as "Updated to v1.2.0".
     notice: Option<String>,
+    /// An update is installed and waits for a restart; the panel offers "Restart now".
+    restart_ready: bool,
     /// `--demo`: sample data, no credentials, no network, for screenshots without real accounts.
     demo: bool,
     state: AppState,
@@ -132,6 +135,7 @@ impl Model {
             "rows": rows,
             "error": self.error,
             "notice": self.notice,
+            "restartReady": self.restart_ready,
             "version": self.version,
             "updated": self.updated_at.map(|d| d.with_timezone(&Local).format("%H:%M").to_string()),
             "accounts": self.state.saved_accounts,
@@ -287,16 +291,38 @@ fn refresh(app: &AppHandle) {
     }
 }
 
+/// Set while a check or download runs, so the periodic check and the button never install twice.
+static UPDATING: AtomicBool = AtomicBool::new(false);
+
+fn set_notice(app: &AppHandle, text: Option<String>) {
+    app.state::<Mutex<Model>>().lock().unwrap().notice = text;
+    publish(app);
+}
+
 /// Checks the GitHub release feed; installs a newer signed build and restarts once the panel is
 /// closed, so it never vanishes under the user's cursor. Windows' installer closes the app itself.
-fn update_if_available(app: &AppHandle) {
+/// Once an update is found the panel shows its progress; `manual` (the button) also reports the check itself.
+fn update_if_available(app: &AppHandle, manual: bool) {
     use tauri_plugin_updater::UpdaterExt;
-    let Ok(updater) = app.updater() else { return };
+    if UPDATING.swap(true, Ordering::SeqCst) {
+        return if manual { set_notice(app, Some("Already checking for updates".into())) };
+    }
+    let say = |text: String| if manual { set_notice(app, Some(text)) };
+    let done = |text: String| {
+        UPDATING.store(false, Ordering::SeqCst);
+        say(text);
+    };
+    let Ok(updater) = app.updater() else { return done("Updates are unavailable".into()) };
+    say("Checking for updates…".into());
     let update = match tauri::async_runtime::block_on(updater.check()) {
         Ok(Some(update)) => update,
-        Ok(None) => return,
-        Err(e) => return eprintln!("update check failed: {e}"),
+        Ok(None) => return done(format!("v{} is the latest version", app.package_info().version)),
+        Err(e) => {
+            eprintln!("update check failed: {e}");
+            return done("Could not check for updates".into());
+        }
     };
+    set_notice(app, Some(format!("Downloading v{}…", update.version)));
     let current = app.package_info().version.to_string();
     let model = app.state::<Mutex<Model>>();
     {
@@ -306,13 +332,18 @@ fn update_if_available(app: &AppHandle) {
     }
     if let Err(e) = tauri::async_runtime::block_on(update.download_and_install(|_, _| {}, || {})) {
         eprintln!("update to {} failed: {e}", update.version);
-        let mut model = model.lock().unwrap();
-        model.state.updated_from = None;
-        model.save_state();
-        return;
+        {
+            let mut model = model.lock().unwrap();
+            model.state.updated_from = None;
+            model.save_state();
+        }
+        UPDATING.store(false, Ordering::SeqCst);
+        return set_notice(app, Some(format!("Could not install v{}", update.version)));
     }
+    app.state::<Mutex<Model>>().lock().unwrap().restart_ready = true;
+    set_notice(app, Some(format!("v{} installed, restarts when the panel closes", update.version)));
     while app.get_webview_window(PANEL).and_then(|w| w.is_visible().ok()).unwrap_or(false) {
-        std::thread::sleep(Duration::from_secs(30));
+        std::thread::sleep(Duration::from_secs(1));
     }
     app.restart();
 }
@@ -371,6 +402,19 @@ fn get_view(app: AppHandle, model: State<Mutex<Model>>) -> Value {
 #[tauri::command]
 fn refresh_now(app: AppHandle) {
     refresh_in_background(&app);
+}
+
+#[tauri::command]
+fn check_updates(app: AppHandle, model: State<Mutex<Model>>) {
+    if model.lock().unwrap().demo || app.package_info().version.to_string() == "0.0.0" {
+        return set_notice(&app, Some("Development builds do not update".into()));
+    }
+    std::thread::spawn(move || update_if_available(&app, true));
+}
+
+#[tauri::command]
+fn restart_now(app: AppHandle) {
+    app.restart();
 }
 
 #[tauri::command]
@@ -458,7 +502,7 @@ fn main() {
         .plugin(tauri_plugin_positioner::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
-            get_view, refresh_now, switch_account, forget_account, set_open_at_login, resize_panel, hide_panel, quit
+            get_view, refresh_now, check_updates, restart_now, switch_account, forget_account, set_open_at_login, resize_panel, hide_panel, quit
         ])
         .setup(move |app| {
             #[cfg(target_os = "macos")]
@@ -496,6 +540,7 @@ fn main() {
                 updated_at: demo.then(Utc::now),
                 active: demo.then(|| "ana@example.com".to_string()),
                 notice: None,
+                restart_ready: false,
                 throttle: Throttle::default(),
                 version: app.package_info().version.to_string(),
                 demo,
@@ -555,7 +600,7 @@ fn main() {
                 let handle = app.handle().clone();
                 std::thread::spawn(move || loop {
                     std::thread::sleep(Duration::from_secs(10));
-                    update_if_available(&handle);
+                    update_if_available(&handle, false);
                     std::thread::sleep(UPDATE_EVERY);
                 });
             }

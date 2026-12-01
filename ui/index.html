@@ -10,7 +10,7 @@
   <main>
     <section id="rows" aria-live="polite"></section>
     <p id="error" class="error" hidden></p>
-    <p id="notice" class="lasts" hidden></p>
+    <p id="notice" class="lasts" hidden><span id="notice-text"></span> <button id="restart" type="button" hidden>Restart now</button></p>
     <p id="email" class="caption" hidden></p>
     <footer>
       <span id="updated" class="caption"></span>
@@ -30,6 +30,7 @@
         <hr>
       </div>
       <label class="check"><input id="login" type="checkbox"> Open at login</label>
+      <button id="check-updates" type="button" class="item">Check for updates</button>
       <hr>
       <button id="quit" type="button" class="item">Quit</button>
     </section>

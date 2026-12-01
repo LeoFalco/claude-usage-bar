@@ -56,7 +56,7 @@ irm https://raw.githubusercontent.com/LeoFalco/claude-usage-bar/main/install.ps1
 
 ### Updates
 
-The app checks for a new release when it starts and every 6 hours, installs it and restarts once the panel is closed; the panel and a notification then say "Updated to vX". On Windows the installer closes and reopens the app. Updates are signed: the app only installs a package signed with the key whose public half is in `tauri.conf.json`.
+The app checks for a new release when it starts and every 6 hours (or now, with ⚙︎ → Check for updates), installs it and restarts once the panel is closed, or right away with Restart now; the panel and a notification then say "Updated to vX". On Windows the installer closes and reopens the app. Updates are signed: the app only installs a package signed with the key whose public half is in `tauri.conf.json`.
 
 On first launch the app turns on Open at login; turn it off in the gear. Manual downloads are in the [latest release](https://github.com/LeoFalco/claude-usage-bar/releases/latest).
 
