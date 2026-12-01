@@ -8,7 +8,7 @@ mod tray_icon;
 mod usage;
 
 use accounts::Store;
-use chrono::{DateTime, Local, TimeDelta, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -24,7 +24,7 @@ use tauri::{AppHandle, Emitter, LogicalSize, Manager, RunEvent, State, WindowEve
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_positioner::{Position, WindowExt};
-use usage::{UsageRow, AlertLevel, Projection};
+use usage::{UsageRow, AlertLevel};
 
 const TRAY: &str = "main";
 const PANEL: &str = "panel";
@@ -117,27 +117,13 @@ impl Model {
     /// Everything the panel shows, already formatted: the page only lays it out.
     fn view(&self, opens_at_login: bool) -> Value {
         let now = Utc::now();
-        let rows: Vec<Value> = self
-            .rows
-            .iter()
-            .map(|row| {
-                let percent = usage::round(row.percent);
-                let reset = row.resets_at.map(|d| format!("{} · {}", usage::reset_description(Some(d), now), usage::when(d)));
-                let projection = match usage::projection(row, now) {
-                    Some(Projection::Lasts(p)) => json!({"kind": "lasts", "text": format!("At this pace: lasts, about {}% at reset", usage::round(p))}),
-                    Some(Projection::RunsOut(d)) => json!({"kind": "runsOut", "text": format!("At this pace: runs out {}", usage::when(d))}),
-                    None => Value::Null,
-                };
-                json!({"title": row.title, "percent": percent, "reset": reset, "projection": projection})
-            })
-            .collect();
         json!({
-            "rows": rows,
+            "groups": usage::panel_groups(&self.rows, now),
             "error": self.error,
             "notice": self.notice,
             "restartReady": self.restart_ready,
             "version": self.version,
-            "updated": self.updated_at.map(|d| d.with_timezone(&Local).format("%H:%M").to_string()),
+            "updated": self.updated_at.map(|d| usage::updated_ago(d, now)),
             "accounts": self.state.saved_accounts,
             "active": self.active,
             "opensAtLogin": opens_at_login,
@@ -372,6 +358,8 @@ fn show_panel(app: &AppHandle) {
         let top = window.current_monitor().ok().flatten().map_or(at.y, |m| m.work_area().position.y);
         let _ = window.set_position(tauri::PhysicalPosition::new(at.x, top + (6.0 * scale) as i32));
     }
+    // Recomputes "Updated 3 min ago" for the panel about to show.
+    publish(app);
     let _ = window.show();
     let _ = window.set_focus();
     if app.state::<Mutex<Model>>().lock().unwrap().throttle.is_stale(Instant::now()) {
@@ -423,6 +411,7 @@ fn switch_account(app: AppHandle, model: State<Mutex<Model>>, email: String) {
     {
         let mut model = model.lock().unwrap();
         if model.demo {
+            model.notice = Some(switched(&email));
             model.active = Some(email);
         } else {
             let Model { store, state, .. } = &mut *model;
@@ -433,6 +422,7 @@ fn switch_account(app: AppHandle, model: State<Mutex<Model>>, email: String) {
                     model.rows.clear();
                     // The limit is per account: the new one starts clean.
                     model.throttle = Throttle { retry_scheduled: model.throttle.retry_scheduled, ..Default::default() };
+                    model.notice = Some(switched(&email));
                     model.active = Some(email);
                 }
                 Err(e) => model.error = Some(e),
@@ -441,6 +431,16 @@ fn switch_account(app: AppHandle, model: State<Mutex<Model>>, email: String) {
     }
     publish(&app);
     refresh_in_background(&app);
+}
+
+/// Said only right after a switch, when it matters, instead of always under the account list.
+fn switched(email: &str) -> String {
+    format!("Switched to {email}. Restart open Claude Code sessions to use it.")
+}
+
+#[tauri::command]
+fn dismiss_notice(app: AppHandle) {
+    set_notice(&app, None);
 }
 
 #[tauri::command]
@@ -503,7 +503,7 @@ fn main() {
         .plugin(tauri_plugin_positioner::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
-            get_view, refresh_now, check_updates, restart_now, switch_account, forget_account, set_open_at_login, resize_panel, hide_panel, quit
+            get_view, refresh_now, check_updates, restart_now, switch_account, dismiss_notice, forget_account, set_open_at_login, resize_panel, hide_panel, quit
         ])
         .setup(move |app| {
             #[cfg(target_os = "macos")]

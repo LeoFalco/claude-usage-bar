@@ -15,10 +15,11 @@ A tiny tray app for macOS, Windows and Linux that shows your Claude plan usage, 
 
 Click the icon for the panel (on Linux, choose Open panel from its menu):
 
-- one bar per limit, orange at 70% and red at 90%;
-- the countdown and the exact date and time each limit resets;
-- **pace projection**: if usage keeps the average pace it has had since the window started, whether the limit lasts until reset, and roughly where it ends, or the date and time it runs out. It waits until 5% of the window has passed before guessing;
-- refresh every 5 minutes, or right away with Refresh, Ctrl+R (⌘R);
+- the account being measured, at the top;
+- one section per window (session, weekly), with a bar per limit, orange at 70% and red with ⚠︎ at 90%;
+- the countdown and the exact date and time each window resets, once per section;
+- **pace projection**: if usage keeps the average pace it has had since the window started, whether the limit lasts until reset, and roughly where it ends, or the date and time it runs out. It waits until 5% of the window has passed before guessing, and says so meanwhile;
+- refresh every 5 minutes, or right away with ↻, Ctrl+R (⌘R);
 - the gear holds the accounts, Open at login and Quit, Ctrl+Q (⌘Q). Esc closes the panel.
 
 ### Alerts
@@ -28,13 +29,13 @@ Click the icon for the panel (on Linux, choose Open panel from its menu):
 
 ### Accounts
 
-If you use more than one Claude account, switch the one Claude Code is logged in with from the gear, under Account. Switching is always your click: the app never rotates accounts on its own.
+If you use more than one Claude account, switch the one Claude Code is logged in with from the gear, under Accounts. Switching is always your click: the app never rotates accounts on its own.
 
-<p align="center"><img src="docs/accounts-menu.png" width="280" alt="Gear section with two saved accounts, the active one checked, Forget, Open at login and Quit"></p>
+<p align="center"><img src="docs/accounts-menu.png" width="280" alt="Gear section with two saved accounts, the active one checked, Forget asking for confirmation, Add account, Open at login and Quit"></p>
 
 - Every refresh keeps a copy of the active login: in your Keychain on macOS (item `Claude Usage Bar account`, one per e-mail), in the app's data folder elsewhere, readable only by you. To add an account, run `claude`, then `/login` with it.
 - Switching swaps Claude Code's credentials (Keychain item `Claude Code-credentials` on macOS, `.credentials.json` elsewhere) and `oauthAccount` in `~/.claude.json`. Restart open Claude Code sessions afterwards; a session still running on the old account can write its login back.
-- Forget deletes the saved copy of an account that is not active.
+- ✕ next to an account that is not active forgets it: after you confirm, its saved copy is deleted.
 
 ## Install
 
@@ -90,7 +91,7 @@ npx @tauri-apps/cli@^2 build                      # builds the app for this syst
 - `src-tauri/src/accounts.rs`: saving and switching Claude Code logins.
 - `src-tauri/src/tray_icon.rs`: the number drawn in the Windows and Linux tray icon.
 - `src-tauri/src/main.rs`: tray, panel window, refresh loop, notifications and open at login.
-- `ui/`: the panel. Open `ui/index.html` through any local web server to see it with `ui/sample.json`; add `?options` for the gear section.
+- `ui/`: the panel. Open `ui/index.html` through any local web server to see it with `ui/sample.json`; add `?options` for the gear section, `?options&forget` for the Forget confirmation.
 
 ## Releases
 

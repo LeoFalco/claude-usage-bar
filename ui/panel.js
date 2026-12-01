@@ -3,9 +3,13 @@
 const tauri = window.__TAURI__;
 const call = (command, args) => (tauri ? tauri.core.invoke(command, args) : Promise.resolve());
 const $ = (id) => document.getElementById(id);
-if (tauri && /Mac/.test(navigator.platform)) document.documentElement.classList.add("mac");
+const mac = /Mac/.test(navigator.platform);
+if (tauri && mac) document.documentElement.classList.add("mac");
 if (tauri && /Win/.test(navigator.platform)) document.documentElement.classList.add("win");
+const mod = mac ? "⌘" : "Ctrl+";
 let view = null;
+// The account waiting for "Forget" to be confirmed: page state, not app state.
+let confirming = null;
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -14,23 +18,63 @@ function el(tag, className, text) {
   return node;
 }
 
+function button(className, text, onClick) {
+  const node = el("button", className, text);
+  node.type = "button";
+  node.addEventListener("click", onClick);
+  return node;
+}
+
+function usageRow(row) {
+  const box = el("div", "row");
+  const head = el("div", "row-head");
+  const percent = el("span", row.alert ? "alert" : "", `${row.alert ? "⚠︎ " : ""}${row.percent}%`);
+  head.append(el("span", "", row.title), percent);
+  const bar = el("div", row.percent >= 90 ? "bar high" : row.percent >= 70 ? "bar warn" : "bar");
+  bar.setAttribute("role", "img");
+  bar.setAttribute("aria-label", `${row.percent} percent used`);
+  const fill = el("div");
+  fill.style.width = `${Math.min(Math.max(row.percent, 0), 100)}%`;
+  bar.append(fill);
+  box.append(head, bar);
+  if (row.reset) box.append(el("p", "caption", row.reset));
+  if (row.projection) box.append(el("p", row.projection.kind, row.projection.text));
+  return box;
+}
+
+function accountRow(email) {
+  const active = email === view.active;
+  const row = el("div", "account-row");
+  const item = button("item", email, () => !active && call("switch_account", { email }));
+  item.setAttribute("role", "radio");
+  item.setAttribute("aria-checked", String(active));
+  row.append(item);
+  if (!active) {
+    const forget = button("icon", "✕", () => { confirming = email; render(view); });
+    forget.setAttribute("aria-label", `Forget ${email}`);
+    row.append(forget);
+  }
+  if (confirming !== email) return [row];
+  const box = el("div", "confirm");
+  const actions = el("div");
+  actions.append(
+    button("", "Cancel", () => { confirming = null; render(view); }),
+    button("danger", "Forget", () => { confirming = null; call("forget_account", { email }); }),
+  );
+  box.append(el("p", "", `Forget ${email}? Its saved login is removed from this computer.`), actions);
+  return [row, box];
+}
+
 function render(next) {
   view = next;
-  const rows = $("rows");
-  rows.replaceChildren(
-    ...view.rows.map((row) => {
-      const box = el("div", "row");
-      const head = el("div", "row-head");
-      head.append(el("span", "", row.title), el("span", "", `${row.percent}%`));
-      const bar = el("div", row.percent >= 90 ? "bar high" : row.percent >= 70 ? "bar warn" : "bar");
-      bar.setAttribute("role", "img");
-      bar.setAttribute("aria-label", `${row.percent} percent used`);
-      const fill = el("div");
-      fill.style.width = `${Math.min(Math.max(row.percent, 0), 100)}%`;
-      bar.append(fill);
-      box.append(head, bar);
-      if (row.reset) box.append(el("p", "caption", row.reset));
-      if (row.projection) box.append(el("p", row.projection.kind, row.projection.text));
+  if (!view.accounts.includes(confirming)) confirming = null;
+  $("groups").replaceChildren(
+    ...view.groups.map((group) => {
+      const box = el("div", "group");
+      const head = el("p", "group-head");
+      head.append(el("b", "", group.title), el("span", "", group.reset || ""));
+      box.append(head, ...group.rows.map(usageRow));
+      if (group.tooEarly && group.rows.every((r) => !r.projection)) box.append(el("p", "caption", "Too early in the window to project the pace"));
       return box;
     }),
   );
@@ -39,41 +83,19 @@ function render(next) {
   $("notice").hidden = !view.notice;
   $("notice-text").textContent = view.notice || "";
   $("restart").hidden = !view.restartReady;
-  $("email").hidden = !(view.accounts.length > 1 && view.active);
+  $("dismiss").hidden = view.restartReady;
+  $("email").hidden = !view.active;
   $("email").textContent = view.active || "";
-  $("updated").textContent = [view.version && `v${view.version}`, view.updated && `Updated ${view.updated}`].filter(Boolean).join(" · ");
+  $("updated").textContent = [view.version && `v${view.version}`, view.updated].filter(Boolean).join(" · ");
   $("login").checked = view.opensAtLogin;
-
   $("accounts").hidden = view.accounts.length === 0;
-  $("account-list").replaceChildren(
-    ...view.accounts.map((email) => {
-      const item = el("button", "item", email);
-      item.type = "button";
-      item.setAttribute("role", "radio");
-      item.setAttribute("aria-checked", String(email === view.active));
-      item.addEventListener("click", () => email !== view.active && call("switch_account", { email }));
-      return item;
-    }),
-  );
-  const others = view.accounts.filter((email) => email !== view.active);
-  $("forget").hidden = others.length === 0;
-  $("forget-list").replaceChildren(
-    ...others.map((email) => {
-      const item = el("button", "item", email);
-      item.type = "button";
-      item.addEventListener("click", () => call("forget_account", { email }));
-      return item;
-    }),
-  );
+  $("account-list").replaceChildren(...view.accounts.flatMap(accountRow));
   fit();
 }
 
-// The window follows the content, so the panel never scrolls. offsetHeight rounds down, and at
-// 125% scaling the missing fraction of a pixel is enough for scroll bars, so round up instead.
+// The window follows the content, so the panel never scrolls.
 function fit() {
-  requestAnimationFrame(() =>
-    call("resize_panel", { height: Math.ceil(document.querySelector("main").getBoundingClientRect().height) }),
-  );
+  requestAnimationFrame(() => call("resize_panel", { height: document.querySelector("main").offsetHeight }));
 }
 
 function toggleOptions(open = $("options").hidden) {
@@ -82,13 +104,16 @@ function toggleOptions(open = $("options").hidden) {
   fit();
 }
 
+$("refresh").title = `Refresh (${mod}R)`;
+for (const kbd of document.querySelectorAll(".kbd")) kbd.textContent = mod + kbd.dataset.key;
 $("refresh").addEventListener("click", () => call("refresh_now"));
 $("gear").addEventListener("click", () => toggleOptions());
+$("dismiss").addEventListener("click", () => call("dismiss_notice"));
 $("quit").addEventListener("click", () => call("quit"));
 $("check-updates").addEventListener("click", () => call("check_updates"));
 $("restart").addEventListener("click", () => call("restart_now"));
 $("login").addEventListener("change", (e) => call("set_open_at_login", { on: e.target.checked }));
-$("forget").addEventListener("toggle", fit);
+$("add").addEventListener("toggle", fit);
 document.addEventListener("keydown", (e) => {
   const mod = e.ctrlKey || e.metaKey;
   if (mod && e.key === "r") { e.preventDefault(); call("refresh_now"); }
@@ -102,7 +127,8 @@ if (tauri) {
 } else {
   fetch("sample.json").then((r) => r.json()).then((sample) => {
     render(sample);
-    // ?options opens the gear section, for the screenshot of the account menu.
+    // ?options opens the gear section; ?forget also asks to forget the second account (screenshots).
     if (location.search.includes("options")) toggleOptions(true);
+    if (location.search.includes("forget")) { confirming = sample.accounts[1]; render(sample); }
   });
 }

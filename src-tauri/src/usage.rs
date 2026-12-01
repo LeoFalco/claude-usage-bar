@@ -205,6 +205,70 @@ pub fn projection(row: &UsageRow, now: DateTime<Utc>) -> Option<Projection> {
     Some(Projection::RunsOut(now + TimeDelta::milliseconds((seconds * 1000.0) as i64)))
 }
 
+/// True while a known window is too young for `projection` to guess, so the panel can say so.
+pub fn too_early(row: &UsageRow, now: DateTime<Utc>) -> bool {
+    let (Some(length), Some(resets_at)) = (window_length(&row.group), row.resets_at) else { return false };
+    let elapsed = length - (resets_at - now).num_seconds() as f64;
+    (0.0..length * 0.05).contains(&elapsed)
+}
+
+/// "Updated just now", "Updated 4 min ago", or the time once it is over an hour old.
+pub fn updated_ago(updated: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    match (now - updated).num_minutes() {
+        m if m < 1 => "Updated just now".into(),
+        m if m < 60 => format!("Updated {m} min ago"),
+        _ => format!("Updated at {}", updated.with_timezone(&Local).format("%H:%M")),
+    }
+}
+
+/// The panel's sections: one per limit group, in API order, with the reset shown once when the
+/// group's rows share it. Rows lose the group name they repeat ("Weekly · Fable" -> "Fable").
+pub fn panel_groups(rows: &[UsageRow], now: DateTime<Utc>) -> serde_json::Value {
+    let mut groups: Vec<(&str, Vec<&UsageRow>)> = Vec::new();
+    for row in rows {
+        match groups.iter_mut().find(|(g, _)| *g == row.group) {
+            Some((_, list)) => list.push(row),
+            None => groups.push((&row.group, vec![row])),
+        }
+    }
+    let reset_text = |d: DateTime<Utc>| format!("{} · {}", reset_description(Some(d), now), when(d));
+    groups
+        .into_iter()
+        .map(|(group, list)| {
+            let title = title_case(group);
+            let shared = list.iter().all(|r| r.resets_at == list[0].resets_at);
+            let rows: Vec<_> = list
+                .iter()
+                .map(|row| {
+                    let label = match row.title.strip_prefix(&title) {
+                        Some("") => "All models",
+                        Some(rest) => rest.strip_prefix(" · ").unwrap_or(&row.title),
+                        None => &row.title,
+                    };
+                    let projection = match projection(row, now) {
+                        Some(Projection::Lasts(p)) => serde_json::json!({"kind": "lasts", "text": format!("At this pace: lasts, about {}% at reset", round(p))}),
+                        Some(Projection::RunsOut(d)) => serde_json::json!({"kind": "runsOut", "text": format!("At this pace: runs out {}", when(d))}),
+                        None => serde_json::Value::Null,
+                    };
+                    serde_json::json!({
+                        "title": label,
+                        "percent": round(row.percent),
+                        "alert": row.percent >= 90.0,
+                        "reset": if shared { None } else { row.resets_at.map(reset_text) },
+                        "projection": projection,
+                    })
+                })
+                .collect();
+            serde_json::json!({
+                "title": title,
+                "reset": if shared { list[0].resets_at.map(reset_text) } else { None },
+                "tooEarly": list.iter().any(|r| too_early(r, now)),
+                "rows": rows,
+            })
+        })
+        .collect()
+}
+
 /// How worrying a limit is. Higher is worse.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AlertLevel {
@@ -364,6 +428,41 @@ mod tests {
         // Same limit, window and level give the same key; another level does not.
         assert_eq!(alerts(std::slice::from_ref(&fast), now)[0].key, alerts(std::slice::from_ref(&fast), now + TimeDelta::seconds(60))[0].key);
         assert_ne!(alerts(&[fast], now)[0].key, alerts(&[high], now)[0].key);
+    }
+
+    #[test]
+    fn groups_share_the_reset_and_drop_the_repeated_name() {
+        let now = at(1_000_000);
+        let weekly_reset = Some(now + TimeDelta::days(6) + TimeDelta::hours(16));
+        let rows = [
+            UsageRow::new("session", "Session", 92.0, Some(now + TimeDelta::hours(1))),
+            UsageRow::new("weekly", "Weekly", 24.0, weekly_reset),
+            UsageRow::new("weekly", "Weekly · Fable", 36.0, weekly_reset),
+        ];
+        let groups = panel_groups(&rows, now);
+        assert_eq!(groups[0]["title"], "Session");
+        assert_eq!(groups[0]["rows"][0]["alert"], true);
+        assert_eq!(groups[1]["title"], "Weekly");
+        assert!(groups[1]["reset"].as_str().unwrap().starts_with("resets in 6d 16h · "));
+        assert_eq!(groups[1]["rows"][0]["title"], "All models");
+        assert_eq!(groups[1]["rows"][1]["title"], "Fable");
+        assert_eq!(groups[1]["rows"][1]["reset"], serde_json::Value::Null);
+        // Day 1 of 7: no projection yet, and the panel says why.
+        assert_eq!(groups[1]["tooEarly"], true);
+        assert_eq!(groups[0]["tooEarly"], false);
+        // Different resets in one group: each row keeps its own.
+        let split = [UsageRow::new("weekly", "Weekly", 1.0, weekly_reset), UsageRow::new("weekly", "Weekly · Opus", 2.0, None)];
+        let groups = panel_groups(&split, now);
+        assert_eq!(groups[0]["reset"], serde_json::Value::Null);
+        assert!(groups[0]["rows"][0]["reset"].is_string());
+    }
+
+    #[test]
+    fn updated_ago_wording() {
+        let now = at(1_000_000);
+        assert_eq!(updated_ago(now - TimeDelta::seconds(20), now), "Updated just now");
+        assert_eq!(updated_ago(now - TimeDelta::minutes(4), now), "Updated 4 min ago");
+        assert!(updated_ago(now - TimeDelta::minutes(90), now).starts_with("Updated at "));
     }
 
     #[test]

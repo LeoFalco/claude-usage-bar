@@ -1,14 +1,30 @@
 {
-  "rows": [
-    { "title": "Session", "percent": 34, "reset": "resets in 2h 30m · Mon, 30 Nov at 12:24", "projection": { "kind": "lasts", "text": "At this pace: lasts, about 68% at reset" } },
-    { "title": "Weekly", "percent": 58, "reset": "resets in 3d 16h · Fri, 4 Dec at 01:54", "projection": { "kind": "runsOut", "text": "At this pace: runs out Wed, 2 Dec at 19:50" } },
-    { "title": "Weekly · Fable", "percent": 12, "reset": "resets in 3d 16h · Fri, 4 Dec at 01:54", "projection": { "kind": "lasts", "text": "At this pace: lasts, about 25% at reset" } }
+  "groups": [
+    {
+      "title": "Session",
+      "reset": "resets in 38m · Mon, 30 Nov at 12:24",
+      "tooEarly": false,
+      "rows": [
+        { "title": "All models", "percent": 92, "alert": true, "reset": null, "projection": { "kind": "runsOut", "text": "At this pace: runs out Mon, 30 Nov at 12:05" } }
+      ]
+    },
+    {
+      "title": "Weekly",
+      "reset": "resets in 6d 16h · Sun, 6 Dec at 01:54",
+      "tooEarly": true,
+      "rows": [
+        { "title": "All models", "percent": 24, "alert": false, "reset": null, "projection": null },
+        { "title": "Fable", "percent": 36, "alert": false, "reset": null, "projection": null }
+      ]
+    }
   ],
   "error": null,
-  "version": "1.1.1",
-  "updated": "09:54",
+  "notice": "Updated to v1.4.0",
+  "restartReady": false,
+  "version": "1.4.0",
+  "updated": "Updated 2 min ago",
   "accounts": ["ana@example.com", "leo@example.com"],
   "active": "ana@example.com",
   "opensAtLogin": true,
-  "menuBar": "⚠︎ 34% · 58%"
+  "menuBar": "⚠︎ 92% · 36%"
 }

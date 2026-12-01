@@ -8,31 +8,33 @@
 </head>
 <body>
   <main>
-    <section id="rows" aria-live="polite"></section>
+    <p id="email" class="account" hidden></p>
+    <p id="notice" class="notice" hidden>
+      <span id="notice-text"></span>
+      <button id="restart" type="button" hidden>Restart now</button>
+      <button id="dismiss" type="button" class="icon" aria-label="Dismiss">✕</button>
+    </p>
+    <section id="groups" aria-live="polite"></section>
     <p id="error" class="error" hidden></p>
-    <p id="notice" class="lasts" hidden><span id="notice-text"></span> <button id="restart" type="button" hidden>Restart now</button></p>
-    <p id="email" class="caption" hidden></p>
     <footer>
       <span id="updated" class="caption"></span>
-      <button id="refresh" type="button" title="Refresh (Ctrl+R)">Refresh</button>
-      <button id="gear" type="button" aria-label="Options" aria-expanded="false" aria-controls="options">⚙︎</button>
+      <button id="refresh" type="button" class="icon" aria-label="Refresh">↻</button>
+      <button id="gear" type="button" class="icon" aria-label="Options" aria-expanded="false" aria-controls="options">⚙︎</button>
     </footer>
     <section id="options" hidden>
       <div id="accounts" hidden>
-        <h2>Account</h2>
+        <h2>Accounts</h2>
         <div id="account-list" role="radiogroup" aria-label="Account"></div>
-        <details id="forget">
-          <summary>Forget</summary>
-          <div id="forget-list"></div>
-        </details>
-        <p class="caption">To add one: claude, then /login</p>
-        <p class="caption">Restart open Claude Code sessions after switching</p>
         <hr>
       </div>
+      <details id="add">
+        <summary>Add account…</summary>
+        <p class="caption">In a terminal, run <code>claude</code>, then <code>/login</code> with the other account. It shows up here on the next refresh.</p>
+      </details>
       <label class="check"><input id="login" type="checkbox"> Open at login</label>
       <button id="check-updates" type="button" class="item">Check for updates</button>
       <hr>
-      <button id="quit" type="button" class="item">Quit</button>
+      <button id="quit" type="button" class="item">Quit <span class="kbd" data-key="Q"></span></button>
     </section>
   </main>
 </body>
