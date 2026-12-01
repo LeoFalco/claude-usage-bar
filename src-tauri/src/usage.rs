@@ -269,6 +269,19 @@ pub fn panel_groups(rows: &[UsageRow], now: DateTime<Utc>) -> serde_json::Value 
         .collect()
 }
 
+/// The fullest limit of an account, for its one-line entry: (percent, "Weekly · Fable 71% · resets in 2d 4h").
+pub fn summary(rows: &[UsageRow], now: DateTime<Utc>) -> Option<(f64, String)> {
+    let top = rows.iter().max_by(|a, b| a.percent.total_cmp(&b.percent))?;
+    let reset = top.resets_at.map(|d| format!(" · {}", reset_description(Some(d), now))).unwrap_or_default();
+    Some((top.percent, format!("{} {}%{reset}", top.title, round(top.percent))))
+}
+
+/// Which of the other accounts has the most room: the lowest fullest limit, only when it is below the active one's.
+pub fn most_room(others: &[Option<f64>], active: Option<f64>) -> Option<usize> {
+    let (index, top) = others.iter().enumerate().filter_map(|(i, t)| t.map(|t| (i, t))).min_by(|a, b| a.1.total_cmp(&b.1))?;
+    active.is_none_or(|a| top < a).then_some(index)
+}
+
 /// How worrying a limit is. Higher is worse.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AlertLevel {
@@ -455,6 +468,19 @@ mod tests {
         let groups = panel_groups(&split, now);
         assert_eq!(groups[0]["reset"], serde_json::Value::Null);
         assert!(groups[0]["rows"][0]["reset"].is_string());
+    }
+
+    #[test]
+    fn summary_and_most_room() {
+        let now = at(1_000_000);
+        let rows = [UsageRow::new("weekly", "Weekly", 20.0, None), UsageRow::new("weekly", "Weekly · Fable", 71.0, Some(now + TimeDelta::hours(52)))];
+        assert_eq!(summary(&rows, now), Some((71.0, "Weekly · Fable 71% · resets in 2d 4h".into())));
+        assert_eq!(summary(&[], now), None);
+        assert_eq!(most_room(&[Some(91.0), Some(12.0)], Some(36.0)), Some(1));
+        // Not better than the active account, or nothing read yet: no tag.
+        assert_eq!(most_room(&[Some(50.0)], Some(36.0)), None);
+        assert_eq!(most_room(&[None, Some(50.0)], None), Some(1));
+        assert_eq!(most_room(&[None], Some(1.0)), None);
     }
 
     #[test]

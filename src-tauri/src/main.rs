@@ -11,7 +11,7 @@ use accounts::Store;
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -71,8 +71,22 @@ struct AppState {
     updated_from: Option<String>,
 }
 
+/// The last reading of a saved account that is not the active one.
+#[derive(Default, Clone)]
+struct Other {
+    rows: Vec<UsageRow>,
+    error: Option<String>,
+}
+
+/// Held while a saved login is read, renewed and written back, and while accounts switch: a
+/// renewal rotates the refresh token, so a switch in the middle would hand Claude Code a dead one.
+/// Always taken before the model's lock, never while holding it.
+static ACCOUNTS_IO: Mutex<()> = Mutex::new(());
+
 struct Model {
     rows: Vec<UsageRow>,
+    /// Saved accounts other than the active one, by e-mail.
+    others: BTreeMap<String, Other>,
     error: Option<String>,
     updated_at: Option<DateTime<Utc>>,
     active: Option<String>,
@@ -111,14 +125,44 @@ impl Model {
             return if self.error.is_some() { "⚠︎".into() } else { "✳︎ …".into() };
         }
         let mark = if self.alert_level() == AlertLevel::None { "✳︎" } else { "⚠︎" };
-        format!("{mark} {}", usage::menu_bar_title(&self.rows))
+        // A dot says another account is at 90% or more; the panel says which.
+        let other_full = self.others.values().any(|o| o.rows.iter().any(|r| r.percent >= 90.0));
+        format!("{mark} {}{}", usage::menu_bar_title(&self.rows), if other_full { " •" } else { "" })
+    }
+
+    /// The saved accounts that are not active, in the order the gear lists them.
+    fn other_emails(&self) -> Vec<String> {
+        self.state.saved_accounts.iter().filter(|e| Some(*e) != self.active.as_ref()).cloned().collect()
     }
 
     /// Everything the panel shows, already formatted: the page only lays it out.
     fn view(&self, opens_at_login: bool) -> Value {
         let now = Utc::now();
+        let emails = self.other_emails();
+        let tops: Vec<Option<f64>> = emails
+            .iter()
+            .map(|e| self.others.get(e).filter(|o| o.error.is_none()).and_then(|o| usage::summary(&o.rows, now)).map(|(p, _)| p))
+            .collect();
+        let room = usage::most_room(&tops, usage::summary(&self.rows, now).map(|(p, _)| p));
+        let others: Vec<Value> = emails
+            .iter()
+            .enumerate()
+            .map(|(i, email)| {
+                let other = self.others.get(email).cloned().unwrap_or_default();
+                let summary = usage::summary(&other.rows, now);
+                json!({
+                    "email": email,
+                    "percent": summary.as_ref().map(|(p, _)| usage::round(*p)),
+                    "summary": summary.map(|(_, text)| text),
+                    "mostRoom": room == Some(i),
+                    "error": other.error,
+                    "groups": usage::panel_groups(&other.rows, now),
+                })
+            })
+            .collect();
         json!({
             "groups": usage::panel_groups(&self.rows, now),
+            "others": others,
             "error": self.error,
             "notice": self.notice,
             "restartReady": self.restart_ready,
@@ -142,6 +186,47 @@ fn demo_rows() -> Vec<UsageRow> {
     ]
 }
 
+fn demo_others() -> BTreeMap<String, Other> {
+    let now = Utc::now();
+    let at = |hours: f64| Some(now + TimeDelta::seconds((hours * 3600.0) as i64));
+    let other = |weekly: f64, hours: f64| Other { rows: vec![UsageRow::new("weekly", "Weekly", weekly, at(hours))], error: None };
+    BTreeMap::from([("leo@example.com".into(), other(91.0, 52.0)), ("bia@example.com".into(), other(12.0, 121.0))])
+}
+
+/// Renews a saved login when its access token is about to run out, the same request Claude Code makes.
+fn renew(credentials: &str) -> Result<String, String> {
+    let body = accounts::refresh_request(credentials).ok_or("Saved login has no refresh token: run claude, then /login as this account")?;
+    let response = ureq::post(accounts::TOKEN_URL)
+        .set("Content-Type", "application/json")
+        .timeout(Duration::from_secs(30))
+        .send_string(&body.to_string());
+    match response {
+        Ok(response) => {
+            let text = response.into_string().map_err(|e| e.to_string())?;
+            accounts::with_refreshed(credentials, &text, Utc::now().timestamp_millis())
+        }
+        Err(ureq::Error::Status(400 | 401, _)) => Err("Login expired: run claude, then /login as this account".into()),
+        Err(ureq::Error::Status(code, _)) => Err(format!("Could not renew the login: HTTP {code}")),
+        Err(e) => Err(format!("Could not renew the login: {e}")),
+    }
+}
+
+/// Reads an inactive account's usage with its saved login, renewing it first when needed.
+fn fetch_other(store: &Store, email: &str) -> Result<Vec<UsageRow>, String> {
+    let credentials = {
+        let _io = ACCOUNTS_IO.lock().unwrap();
+        let saved = store.saved(email).ok_or_else(|| format!("No saved login for {email}"))?;
+        if accounts::expires_soon(&saved.credentials, Utc::now().timestamp_millis()) {
+            let renewed = renew(&saved.credentials)?;
+            store.save_credentials(email, renewed.clone())?;
+            renewed
+        } else {
+            saved.credentials
+        }
+    };
+    fetch_usage(Some(credentials)).map_err(|(message, _)| message)
+}
+
 /// Err carries the message and, on HTTP 429, how long to wait before trying again.
 fn fetch_usage(credentials: Option<String>) -> Result<Vec<UsageRow>, (String, Option<f64>)> {
     let token = credentials
@@ -157,7 +242,7 @@ fn fetch_usage(credentials: Option<String>) -> Result<Vec<UsageRow>, (String, Op
             let body = response.into_string().map_err(|e| (e.to_string(), None))?;
             usage::decode(&body).map_err(|e| (format!("Unexpected response: {e}"), None))
         }
-        // shortcut: no token refresh of our own; Claude Code refreshes it on its next run. Upgrade if expired tokens become common.
+        // Only reached for the active account, whose login is Claude Code's to renew; inactive ones are renewed in fetch_other.
         Err(ureq::Error::Status(401, _)) => Err(("Token expired: open Claude Code once to refresh it".into(), None)),
         Err(ureq::Error::Status(429, response)) => {
             let wait = response.header("Retry-After").and_then(|v| v.trim().parse::<f64>().ok()).unwrap_or(60.0);
@@ -215,7 +300,8 @@ fn refresh(app: &AppHandle) {
         state.lock().unwrap().updated_at = Some(Utc::now());
         return publish(app);
     }
-    {
+    let others = {
+        let _io = ACCOUNTS_IO.lock().unwrap();
         let mut model = state.lock().unwrap();
         let now = Instant::now();
         // Waiting out a 429: calling again only extends it. The scheduled retry fetches afterwards.
@@ -227,7 +313,10 @@ fn refresh(app: &AppHandle) {
         let active = store.save_active(&mut state.saved_accounts);
         model.active = active;
         model.save_state();
-    }
+        let emails = model.other_emails();
+        model.others.retain(|e, _| emails.contains(e));
+        (model.store.clone(), emails)
+    };
     // The network call runs without the lock, so the panel stays responsive.
     let credentials = state.lock().unwrap().store.active_credentials();
     let result = fetch_usage(credentials);
@@ -264,6 +353,32 @@ fn refresh(app: &AppHandle) {
     }
     for alert in &fresh {
         let _ = app.notification().builder().title(&alert.title).body(&alert.body).show();
+    }
+    publish(app);
+    // The other accounts after the active one, so the menu bar never waits for them.
+    let (store, emails) = others;
+    for email in emails {
+        let result = fetch_other(&store, &email);
+        let mut alerts = Vec::new();
+        {
+            let mut model = state.lock().unwrap();
+            let other = model.others.entry(email.clone()).or_default();
+            match result {
+                Ok(rows) => {
+                    other.rows = rows;
+                    other.error = None;
+                    alerts = usage::alerts(&other.rows, Utc::now());
+                }
+                Err(message) => other.error = Some(message),
+            }
+            alerts.retain(|a| model.state.sent_alerts.insert(format!("{email}|{}", a.key)));
+            if !alerts.is_empty() {
+                model.save_state();
+            }
+        }
+        for alert in &alerts {
+            let _ = app.notification().builder().title(format!("{email} · {}", alert.title)).body(&alert.body).show();
+        }
     }
     publish(app);
     // The usage endpoint rate-limits per account; retry when it says so instead of waiting the full 5 min.
@@ -409,9 +524,11 @@ fn restart_now(app: AppHandle) {
 #[tauri::command]
 fn switch_account(app: AppHandle, model: State<Mutex<Model>>, email: String) {
     {
+        let _io = ACCOUNTS_IO.lock().unwrap();
         let mut model = model.lock().unwrap();
         if model.demo {
             model.notice = Some(switched(&email));
+            swap_readings(&mut model, &email);
             model.active = Some(email);
         } else {
             let Model { store, state, .. } = &mut *model;
@@ -419,7 +536,7 @@ fn switch_account(app: AppHandle, model: State<Mutex<Model>>, email: String) {
             model.save_state();
             match result {
                 Ok(()) => {
-                    model.rows.clear();
+                    swap_readings(&mut model, &email);
                     // The limit is per account: the new one starts clean.
                     model.throttle = Throttle { retry_scheduled: model.throttle.retry_scheduled, ..Default::default() };
                     model.notice = Some(switched(&email));
@@ -431,6 +548,15 @@ fn switch_account(app: AppHandle, model: State<Mutex<Model>>, email: String) {
     }
     publish(&app);
     refresh_in_background(&app);
+}
+
+/// The new active account shows its last reading right away, and the old one joins the others.
+fn swap_readings(model: &mut Model, email: &str) {
+    let incoming = model.others.remove(email).map(|o| o.rows).unwrap_or_default();
+    let outgoing = std::mem::replace(&mut model.rows, incoming);
+    if let Some(previous) = model.active.clone() {
+        model.others.insert(previous, Other { rows: outgoing, error: None });
+    }
 }
 
 /// Said only right after a switch, when it matters, instead of always under the account list.
@@ -446,10 +572,12 @@ fn dismiss_notice(app: AppHandle) {
 #[tauri::command]
 fn forget_account(app: AppHandle, model: State<Mutex<Model>>, email: String) {
     {
+        let _io = ACCOUNTS_IO.lock().unwrap();
         let mut model = model.lock().unwrap();
         if model.active.as_deref() == Some(email.as_str()) {
             return;
         }
+        model.others.remove(&email);
         if model.demo {
             model.state.saved_accounts.retain(|e| *e != email);
         } else {
@@ -529,7 +657,7 @@ fn main() {
             let state_path = data_dir.join("state.json");
             let mut state: AppState = std::fs::read_to_string(&state_path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
             if demo {
-                state = AppState { saved_accounts: vec!["ana@example.com".into(), "leo@example.com".into()], ..Default::default() };
+                state = AppState { saved_accounts: vec!["ana@example.com".into(), "bia@example.com".into(), "leo@example.com".into()], ..Default::default() };
             } else if !state.did_set_up_login_item {
                 // Opt in to launch at login on first run; afterwards the toggle decides.
                 state.did_set_up_login_item = true;
@@ -537,6 +665,7 @@ fn main() {
             }
             let model = Model {
                 rows: if demo { demo_rows() } else { Vec::new() },
+                others: if demo { demo_others() } else { BTreeMap::new() },
                 error: None,
                 updated_at: demo.then(Utc::now),
                 active: demo.then(|| "ana@example.com".to_string()),

@@ -8,7 +8,7 @@ A tiny tray app for macOS, Windows and Linux that shows your Claude plan usage, 
 
 <p align="center"><img src="docs/screenshot.png" width="280" alt="Panel with usage bars, reset times and pace projection"> <img src="docs/screenshot-light.png" width="280" alt="The same panel in light mode"></p>
 
-- **macOS**: the menu bar shows `✳︎` followed by the highest session % and the highest weekly %, e.g. `✳︎ 23% · 41%`.
+- **macOS**: the menu bar shows `✳︎` followed by the highest session % and the highest weekly %, e.g. `✳︎ 23% · 41%`. A trailing `•` means another saved account is at 90% or more.
 - **Windows and Linux**: the tray icon shows the highest %, white below 50%, then yellow, orange and red from 50, 70 and 90%. A `!` means an error; hover for the full text.
 
 <p align="center"><img src="docs/tray-icons.png" width="420" alt="Tray icon states: loading, 12, 55, 78, 95 and error"></p>
@@ -36,6 +36,15 @@ If you use more than one Claude account, switch the one Claude Code is logged in
 - Every refresh keeps a copy of the active login: in your Keychain on macOS (item `Claude Usage Bar account`, one per e-mail), in the app's data folder elsewhere, readable only by you. To add an account, run `claude`, then `/login` with it.
 - Switching swaps Claude Code's credentials (Keychain item `Claude Code-credentials` on macOS, `.credentials.json` elsewhere) and `oauthAccount` in `~/.claude.json`. Restart open Claude Code sessions afterwards; a session still running on the old account can write its login back.
 - ✕ next to an account that is not active forgets it: after you confirm, its saved copy is deleted.
+
+Every saved account is monitored, not only the active one. The panel lists the others under Other accounts, each with its fullest limit, and tags the one with the most room left. Click one to see all its limits and switch to it.
+
+<p align="center"><img src="docs/other-accounts.png" width="280" alt="Other accounts: one opened with its limits and a Switch button, one at 91%, one with an expired login"></p>
+
+- An inactive account is read with its saved login. When its access token is about to expire, the app renews it with the same request Claude Code makes and saves the new tokens before anything else can use them; a switch waits for a renewal in progress.
+- The active account is never renewed by the app: its login belongs to Claude Code, and renewing it would sign out open sessions.
+- "Login expired" means the saved copy can no longer be renewed (Claude Code renewed that account after the last copy was taken, for instance): run `claude`, then `/login` with that account.
+- Alerts for other accounts start with the account's e-mail.
 
 ## Install
 
@@ -73,7 +82,7 @@ Authorization: Bearer <token>
 anthropic-beta: oauth-2025-04-20
 ```
 
-The token never leaves your machine except in that request to Anthropic. The app does not refresh the token itself: if it shows "Token expired", run Claude Code once. On HTTP 429 it retries after `Retry-After`.
+The token never leaves your machine except in that request to Anthropic, and, for inactive saved accounts only, in the renewal request to `https://platform.claude.com/v1/oauth/token`. The active account's token is never renewed by the app: if it shows "Token expired", run Claude Code once. On HTTP 429 it retries after `Retry-After`.
 
 This endpoint is undocumented and may change; the app reads the `limits` list and falls back to the older `five_hour` and `seven_day` fields.
 
@@ -91,7 +100,7 @@ npx @tauri-apps/cli@^2 build                      # builds the app for this syst
 - `src-tauri/src/accounts.rs`: saving and switching Claude Code logins.
 - `src-tauri/src/tray_icon.rs`: the number drawn in the Windows and Linux tray icon.
 - `src-tauri/src/main.rs`: tray, panel window, refresh loop, notifications and open at login.
-- `ui/`: the panel. Open `ui/index.html` through any local web server to see it with `ui/sample.json`; add `?options` for the gear section, `?options&forget` for the Forget confirmation.
+- `ui/`: the panel. Open `ui/index.html` through any local web server to see it with `ui/sample.json`; add `?options` for the gear section, `?options&forget` for the Forget confirmation, `?expand` for an other account opened.
 
 ## Releases
 
