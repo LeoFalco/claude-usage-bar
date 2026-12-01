@@ -49,7 +49,6 @@ button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px 
 #add .caption { padding: 0 6px 4px; }
 code { font: 11px ui-monospace, Menlo, monospace; }
 #options { margin-top: 10px; border-top: 1px solid var(--track); padding-top: 6px; }
-#options h2 { font-size: 11px; color: var(--muted); font-weight: 600; margin: 4px 0; }
 .item, .check, summary { display: flex; align-items: center; gap: 6px; width: 100%; text-align: left; background: none; border-radius: 4px; padding: 3px 6px; margin: 0; }
 .item:hover, .check:hover, summary:hover { background: var(--hover); filter: none; }
 .item[aria-checked="true"]::before { content: "✓"; width: 12px; }
@@ -58,3 +57,19 @@ summary { list-style: none; }
 summary::after { content: "›"; margin-left: auto; }
 details[open] summary::after { transform: rotate(90deg); }
 hr { border: 0; border-top: 1px solid var(--track); margin: 6px 0; }
+#others { border-top: 1px solid var(--track); padding-top: 8px; margin-bottom: 8px; }
+#others h2, #options h2 { font-size: 11px; color: var(--muted); font-weight: 600; margin: 4px 0; }
+.other { border-radius: 8px; margin: 0 -6px 2px; }
+.other.open { background: var(--hover); padding-bottom: 8px; }
+.other.open .group, .other .primary { margin: 4px 6px 8px; }
+.other .group + .group { border-top: 0; padding-top: 0; }
+.other-head { display: block; width: 100%; text-align: left; background: none; padding: 5px 6px; border-radius: 8px; }
+.other-head:hover { background: var(--hover); filter: none; }
+.other-head .bar { height: 4px; margin: 3px 0 2px; }
+.other-head .caption { display: block; }
+.other-top { display: flex; align-items: center; gap: 6px; }
+.other-email { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.other-top span:last-child { font-variant-numeric: tabular-nums; }
+.tag { font-size: 10px; font-weight: 600; border-radius: 4px; padding: 1px 5px; background: rgba(48,209,88,.18); color: var(--green); }
+.primary { display: block; width: calc(100% - 12px); background: var(--blue); color: #fff; padding: 5px 10px; }
+.caption.alert { color: var(--red-text); }

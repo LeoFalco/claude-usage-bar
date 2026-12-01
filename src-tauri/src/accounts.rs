@@ -5,7 +5,7 @@
 //! the account it shows in `oauthAccount` of `.claude.json`; a switch replaces both.
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -26,6 +26,44 @@ pub fn replacing_oauth_account(account: &Value, claude_json: &str) -> Result<Str
     serde_json::to_string_pretty(&root).map_err(|e| e.to_string())
 }
 
+/// Claude Code's own OAuth client and token endpoint: a saved login is renewed exactly as Claude Code renews it.
+pub const TOKEN_URL: &str = "https://platform.claude.com/v1/oauth/token";
+const CLIENT_ID: &str = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
+
+/// True when the access token is gone or runs out within five minutes.
+pub fn expires_soon(credentials: &str, now_ms: i64) -> bool {
+    let Ok(root) = serde_json::from_str::<Value>(credentials) else { return false };
+    root["claudeAiOauth"]["expiresAt"].as_i64().is_some_and(|at| at - now_ms < 5 * 60 * 1000)
+}
+
+/// The JSON body Claude Code posts to TOKEN_URL to renew a login.
+pub fn refresh_request(credentials: &str) -> Option<Value> {
+    let root: Value = serde_json::from_str(credentials).ok()?;
+    let oauth = root.get("claudeAiOauth")?;
+    let mut body = json!({"grant_type": "refresh_token", "refresh_token": oauth.get("refreshToken")?.as_str()?, "client_id": CLIENT_ID});
+    if let Some(scopes) = oauth.get("scopes").and_then(Value::as_array) {
+        body["scope"] = scopes.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ").into();
+    }
+    Some(body)
+}
+
+/// The credentials with the renewed tokens from TOKEN_URL's answer, every other field kept. The
+/// refresh token rotates, so this result must be saved before anything else uses the login.
+pub fn with_refreshed(credentials: &str, response: &str, now_ms: i64) -> Result<String, String> {
+    let mut root: Value = serde_json::from_str(credentials).map_err(|e| e.to_string())?;
+    let answer: Value = serde_json::from_str(response).map_err(|e| e.to_string())?;
+    let access = answer["access_token"].as_str().ok_or("No access_token in the refresh answer")?;
+    let oauth = root.get_mut("claudeAiOauth").and_then(Value::as_object_mut).ok_or("No claudeAiOauth in the saved login")?;
+    oauth.insert("accessToken".into(), access.into());
+    if let Some(refresh) = answer["refresh_token"].as_str() {
+        oauth.insert("refreshToken".into(), refresh.into());
+    }
+    if let Some(seconds) = answer["expires_in"].as_i64() {
+        oauth.insert("expiresAt".into(), (now_ms + seconds * 1000).into());
+    }
+    serde_json::to_string(&root).map_err(|e| e.to_string())
+}
+
 /// One saved account: Claude Code's raw credentials plus its `oauthAccount`.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct SavedAccount {
@@ -40,6 +78,7 @@ impl SavedAccount {
     }
 }
 
+#[derive(Clone)]
 pub struct Store {
     /// The app's own folder, for saved accounts outside macOS.
     #[cfg_attr(target_os = "macos", allow(dead_code))]
@@ -92,6 +131,12 @@ impl Store {
         return keychain::write(keychain::SAVED, email, &data);
         #[cfg(not(target_os = "macos"))]
         write_private(&self.saved_path(email), &data)
+    }
+
+    /// Replaces the saved login of an inactive account after renewing it.
+    pub fn save_credentials(&self, email: &str, credentials: String) -> Result<(), String> {
+        let saved = self.saved(email).ok_or_else(|| format!("No saved login for {email}"))?;
+        self.write_saved(email, &SavedAccount { credentials, ..saved })
     }
 
     /// Snapshots the active account, so its latest refresh token is what a later switch restores.
@@ -246,6 +291,26 @@ mod tests {
         assert_eq!(email_of(&root["oauthAccount"]).as_deref(), Some("b@x.com"));
         assert!(updated.find("numStartups").unwrap() < updated.find("\"z\"").unwrap());
         assert!(replacing_oauth_account(&json!({}), "[]").is_err());
+    }
+
+    #[test]
+    fn renews_a_saved_login_keeping_the_rest() {
+        let creds = r#"{"mcpOAuth":{"x":1},"claudeAiOauth":{"accessToken":"A","refreshToken":"R","expiresAt":1000,"scopes":["user:inference","user:profile"],"subscriptionType":"max"}}"#;
+        assert!(expires_soon(creds, 1000 - 60_000));
+        assert!(!expires_soon(creds, 1000 - 600_000));
+        assert!(!expires_soon("{}", 0));
+        let body = refresh_request(creds).unwrap();
+        assert_eq!(body["refresh_token"], "R");
+        assert_eq!(body["scope"], "user:inference user:profile");
+        assert_eq!(body["client_id"], CLIENT_ID);
+        assert!(refresh_request(r#"{"claudeAiOauth":{}}"#).is_none());
+        let renewed: Value = serde_json::from_str(&with_refreshed(creds, r#"{"access_token":"B","refresh_token":"S","expires_in":3600}"#, 5000).unwrap()).unwrap();
+        assert_eq!(renewed["claudeAiOauth"]["accessToken"], "B");
+        assert_eq!(renewed["claudeAiOauth"]["refreshToken"], "S");
+        assert_eq!(renewed["claudeAiOauth"]["expiresAt"], 5000 + 3_600_000);
+        assert_eq!(renewed["claudeAiOauth"]["subscriptionType"], "max");
+        assert_eq!(renewed["mcpOAuth"]["x"], 1);
+        assert!(with_refreshed(creds, r#"{"error":"invalid_grant"}"#, 0).is_err());
     }
 
     #[test]

@@ -9,6 +9,8 @@ const mod = mac ? "⌘" : "Ctrl+";
 let view = null;
 // The account waiting for "Forget" to be confirmed: page state, not app state.
 let confirming = null;
+// The other account opened to show all its limits: page state too.
+let expanded = null;
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -29,15 +31,48 @@ function usageRow(row) {
   const head = el("div", "row-head");
   const percent = el("span", row.alert ? "alert" : "", `${row.alert ? "⚠︎ " : ""}${row.percent}%`);
   head.append(el("span", "", row.title), percent);
-  const bar = el("div", row.percent >= 90 ? "bar high" : row.percent >= 70 ? "bar warn" : "bar");
-  bar.setAttribute("role", "img");
-  bar.setAttribute("aria-label", `${row.percent} percent used`);
-  const fill = el("div");
-  fill.style.width = `${Math.min(Math.max(row.percent, 0), 100)}%`;
-  bar.append(fill);
-  box.append(head, bar);
+  box.append(head, bar(row.percent));
   if (row.reset) box.append(el("p", "caption", row.reset));
   if (row.projection) box.append(el("p", row.projection.kind, row.projection.text));
+  return box;
+}
+
+function bar(percent) {
+  const node = el("div", percent >= 90 ? "bar high" : percent >= 70 ? "bar warn" : "bar");
+  node.setAttribute("role", "img");
+  node.setAttribute("aria-label", `${percent} percent used`);
+  const fill = el("div");
+  fill.style.width = `${Math.min(Math.max(percent, 0), 100)}%`;
+  node.append(fill);
+  return node;
+}
+
+function groupBox(group) {
+  const box = el("div", "group");
+  const head = el("p", "group-head");
+  head.append(el("b", "", group.title), el("span", "", group.reset || ""));
+  box.append(head, ...group.rows.map(usageRow));
+  if (group.tooEarly && group.rows.every((r) => !r.projection)) box.append(el("p", "caption", "Too early in the window to project the pace"));
+  return box;
+}
+
+function otherAccount(other) {
+  const open = expanded === other.email;
+  const box = el("div", open ? "other open" : "other");
+  const head = button("other-head", undefined, () => { expanded = open ? null : other.email; render(view); });
+  head.setAttribute("aria-expanded", String(open));
+  const top = el("span", "other-top");
+  top.append(el("span", "other-email", other.email));
+  if (other.mostRoom) top.append(el("span", "tag", "Most room"));
+  if (other.percent !== null) top.append(el("span", other.percent >= 90 ? "alert" : "", `${other.percent >= 90 ? "⚠︎ " : ""}${other.percent}%`));
+  head.append(top);
+  if (other.percent !== null) head.append(bar(other.percent));
+  head.append(el("span", other.error ? "caption alert" : "caption", other.error || other.summary || "Not read yet"));
+  box.append(head);
+  if (open) {
+    box.append(...other.groups.map(groupBox));
+    box.append(button("primary", `Switch to ${other.email}`, () => { expanded = null; call("switch_account", { email: other.email }); }));
+  }
   return box;
 }
 
@@ -67,16 +102,10 @@ function accountRow(email) {
 function render(next) {
   view = next;
   if (!view.accounts.includes(confirming)) confirming = null;
-  $("groups").replaceChildren(
-    ...view.groups.map((group) => {
-      const box = el("div", "group");
-      const head = el("p", "group-head");
-      head.append(el("b", "", group.title), el("span", "", group.reset || ""));
-      box.append(head, ...group.rows.map(usageRow));
-      if (group.tooEarly && group.rows.every((r) => !r.projection)) box.append(el("p", "caption", "Too early in the window to project the pace"));
-      return box;
-    }),
-  );
+  if (!view.others.some((o) => o.email === expanded)) expanded = null;
+  $("groups").replaceChildren(...view.groups.map(groupBox));
+  $("others").hidden = view.others.length === 0;
+  $("other-list").replaceChildren(...view.others.map(otherAccount));
   $("error").hidden = !view.error;
   $("error").textContent = view.error || "";
   $("notice").hidden = !view.notice;
@@ -129,5 +158,7 @@ if (tauri) {
     // ?options opens the gear section; ?forget also asks to forget the second account (screenshots).
     if (location.search.includes("options")) toggleOptions(true);
     if (location.search.includes("forget")) { confirming = sample.accounts[1]; render(sample); }
+    // ?expand opens the other account with the most room.
+    if (location.search.includes("expand")) { expanded = sample.others.find((o) => o.mostRoom)?.email; render(sample); }
   });
 }
