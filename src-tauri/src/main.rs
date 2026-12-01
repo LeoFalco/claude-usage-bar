@@ -76,6 +76,8 @@ struct Model {
     updated_at: Option<DateTime<Utc>>,
     active: Option<String>,
     throttle: Throttle,
+    /// Shown in the panel, so screenshots and bug reports say which build they come from.
+    version: String,
     /// One-line message for the panel, such as "Updated to v1.2.0".
     notice: Option<String>,
     /// `--demo`: sample data, no credentials, no network, for screenshots without real accounts.
@@ -130,6 +132,7 @@ impl Model {
             "rows": rows,
             "error": self.error,
             "notice": self.notice,
+            "version": self.version,
             "updated": self.updated_at.map(|d| d.with_timezone(&Local).format("%H:%M").to_string()),
             "accounts": self.state.saved_accounts,
             "active": self.active,
@@ -331,6 +334,12 @@ fn show_panel(app: &AppHandle) {
     if placed.is_err() {
         let _ = window.move_window(Position::TopRight);
     }
+    // Native menus hang a few points below the menu bar (the top of the work area).
+    #[cfg(target_os = "macos")]
+    if let (Ok(at), Ok(scale)) = (window.outer_position(), window.scale_factor()) {
+        let top = window.current_monitor().ok().flatten().map_or(at.y, |m| m.work_area().position.y);
+        let _ = window.set_position(tauri::PhysicalPosition::new(at.x, top + (6.0 * scale) as i32));
+    }
     let _ = window.show();
     let _ = window.set_focus();
     if app.state::<Mutex<Model>>().lock().unwrap().throttle.is_stale(Instant::now()) {
@@ -453,7 +462,15 @@ fn main() {
         ])
         .setup(move |app| {
             #[cfg(target_os = "macos")]
-            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            {
+                use tauri::window::{Effect, EffectState, EffectsBuilder};
+                app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+                // The translucent material and corner radius of native menus.
+                if let Some(panel) = app.get_webview_window(PANEL) {
+                    let effects = EffectsBuilder::new().effect(Effect::Menu).state(EffectState::Active).radius(12.0).build();
+                    let _ = panel.set_effects(effects);
+                }
+            }
 
             let data_dir = app.path().app_data_dir()?;
             let home = app.path().home_dir()?;
@@ -480,6 +497,7 @@ fn main() {
                 active: demo.then(|| "ana@example.com".to_string()),
                 notice: None,
                 throttle: Throttle::default(),
+                version: app.package_info().version.to_string(),
                 demo,
                 state,
                 state_path,
