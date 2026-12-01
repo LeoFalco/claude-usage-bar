@@ -4,6 +4,7 @@ const tauri = window.__TAURI__;
 const call = (command, args) => (tauri ? tauri.core.invoke(command, args) : Promise.resolve());
 const $ = (id) => document.getElementById(id);
 if (tauri && /Mac/.test(navigator.platform)) document.documentElement.classList.add("mac");
+if (tauri && /Win/.test(navigator.platform)) document.documentElement.classList.add("win");
 let view = null;
 
 function el(tag, className, text) {
