@@ -5,7 +5,16 @@
       "reset": "resets in 38m · Mon, 30 Nov at 12:24",
       "tooEarly": false,
       "rows": [
-        { "title": "All models", "percent": 92, "alert": true, "reset": null, "projection": { "kind": "runsOut", "text": "At this pace: runs out Mon, 30 Nov at 12:05" } }
+        {
+          "title": "All models",
+          "percent": 92,
+          "alert": true,
+          "reset": null,
+          "projection": {
+            "kind": "runsOut",
+            "text": "At this pace: runs out Mon, 30 Nov at 12:05"
+          }
+        }
       ]
     },
     {
@@ -13,8 +22,20 @@
       "reset": "resets in 6d 16h · Sun, 6 Dec at 01:54",
       "tooEarly": true,
       "rows": [
-        { "title": "All models", "percent": 24, "alert": false, "reset": null, "projection": null },
-        { "title": "Fable", "percent": 36, "alert": false, "reset": null, "projection": null }
+        {
+          "title": "All models",
+          "percent": 24,
+          "alert": false,
+          "reset": null,
+          "projection": null
+        },
+        {
+          "title": "Fable",
+          "percent": 36,
+          "alert": false,
+          "reset": null,
+          "projection": null
+        }
       ]
     }
   ],
@@ -23,8 +44,71 @@
   "restartReady": false,
   "version": "1.4.0",
   "updated": "Updated 2 min ago",
-  "accounts": ["ana@example.com", "leo@example.com"],
+  "accounts": [
+    "ana@example.com",
+    "bia@example.com",
+    "leo@example.com",
+    "rui@example.com"
+  ],
   "active": "ana@example.com",
   "opensAtLogin": true,
-  "menuBar": "⚠︎ 92% · 36%"
+  "menuBar": "⚠︎ 92% · 36% •",
+  "others": [
+    {
+      "email": "bia@example.com",
+      "percent": 12,
+      "summary": "Weekly 12% · resets in 5d 1h",
+      "mostRoom": true,
+      "error": null,
+      "groups": [
+        {
+          "title": "Session",
+          "reset": null,
+          "tooEarly": false,
+          "rows": [
+            {
+              "title": "All models",
+              "percent": 0,
+              "alert": false,
+              "reset": null,
+              "projection": null
+            }
+          ]
+        },
+        {
+          "title": "Weekly",
+          "reset": "resets in 5d 1h · Sat, 5 Dec at 10:00",
+          "tooEarly": false,
+          "rows": [
+            {
+              "title": "All models",
+              "percent": 12,
+              "alert": false,
+              "reset": null,
+              "projection": {
+                "kind": "lasts",
+                "text": "At this pace: lasts, about 41% at reset"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "email": "leo@example.com",
+      "percent": 91,
+      "summary": "Weekly 91% · resets in 2d 4h",
+      "mostRoom": false,
+      "error": null,
+      "groups": []
+    },
+    {
+      "email": "rui@example.com",
+      "percent": null,
+      "summary": null,
+      "mostRoom": false,
+      "error": "Login expired: run claude, then /login as this account",
+      "groups": []
+    }
+  ]
 }
