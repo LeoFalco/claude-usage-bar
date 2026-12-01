@@ -12,6 +12,8 @@ html, body { margin: 0; background: transparent; color: var(--fg); font: 13px/1.
 main { padding: 14px 16px; width: 300px; background: var(--bg); border: 1px solid var(--track); border-radius: 10px; overflow: hidden; }
 /* macOS: the window draws the native menu material behind the page, so the page stays clear. */
 html.mac main { background: transparent; border-radius: 12px; border-color: rgba(127,127,127,.25); }
+/* Windows: the window shadow brings its own border and rounded corners, so a second one would show inside it. */
+html.win main { border: 0; border-radius: 0; }
 .row { margin-bottom: 8px; }
 .group { margin-bottom: 12px; }
 .group + .group { border-top: 1px solid var(--track); padding-top: 10px; }

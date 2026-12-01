@@ -5,6 +5,7 @@ const call = (command, args) => (tauri ? tauri.core.invoke(command, args) : Prom
 const $ = (id) => document.getElementById(id);
 const mac = /Mac/.test(navigator.platform);
 if (tauri && mac) document.documentElement.classList.add("mac");
+if (tauri && /Win/.test(navigator.platform)) document.documentElement.classList.add("win");
 const mod = mac ? "⌘" : "Ctrl+";
 let view = null;
 // The account waiting for "Forget" to be confirmed: page state, not app state.
