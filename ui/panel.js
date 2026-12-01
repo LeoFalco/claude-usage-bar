@@ -36,7 +36,8 @@ function render(next) {
   $("error").hidden = !view.error;
   $("error").textContent = view.error || "";
   $("notice").hidden = !view.notice;
-  $("notice").textContent = view.notice || "";
+  $("notice-text").textContent = view.notice || "";
+  $("restart").hidden = !view.restartReady;
   $("email").hidden = !(view.accounts.length > 1 && view.active);
   $("email").textContent = view.active || "";
   $("updated").textContent = [view.version && `v${view.version}`, view.updated && `Updated ${view.updated}`].filter(Boolean).join(" · ");
@@ -80,6 +81,8 @@ function toggleOptions(open = $("options").hidden) {
 $("refresh").addEventListener("click", () => call("refresh_now"));
 $("gear").addEventListener("click", () => toggleOptions());
 $("quit").addEventListener("click", () => call("quit"));
+$("check-updates").addEventListener("click", () => call("check_updates"));
+$("restart").addEventListener("click", () => call("restart_now"));
 $("login").addEventListener("change", (e) => call("set_open_at_login", { on: e.target.checked }));
 $("forget").addEventListener("toggle", fit);
 document.addEventListener("keydown", (e) => {
