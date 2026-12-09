@@ -40,11 +40,23 @@ struct Throttle {
     last_fetch: Option<Instant>,
     blocked_until: Option<Instant>,
     retry_scheduled: bool,
+    /// One fetch at a time: the button, Cmd+R repeat, the menu and the timer would each call the API.
+    in_flight: bool,
 }
 
 impl Throttle {
     fn may_fetch(&self, now: Instant) -> bool {
         self.blocked_until.is_none_or(|t| now >= t)
+    }
+
+    /// Claims the next fetch; false while one runs or a 429 is being waited out.
+    fn start(&mut self, now: Instant) -> bool {
+        if self.in_flight || !self.may_fetch(now) {
+            return false;
+        }
+        self.in_flight = true;
+        self.last_fetch = Some(now);
+        true
     }
 
     fn is_stale(&self, now: Instant) -> bool {
@@ -160,7 +172,11 @@ fn fetch_usage(credentials: Option<String>) -> Result<Vec<UsageRow>, (String, Op
         // shortcut: no token refresh of our own; Claude Code refreshes it on its next run. Upgrade if expired tokens become common.
         Err(ureq::Error::Status(401, _)) => Err(("Token expired: open Claude Code once to refresh it".into(), None)),
         Err(ureq::Error::Status(429, response)) => {
-            let wait = response.header("Retry-After").and_then(|v| v.trim().parse::<f64>().ok()).unwrap_or(60.0);
+            let wait = response.header("Retry-After").and_then(|v| v.trim().parse::<f64>().ok())
+                .filter(|w| w.is_finite())
+                // A huge value would panic Duration::from_secs_f64 with the model lock held.
+                .unwrap_or(60.0)
+                .clamp(0.0, 3600.0);
             Err((format!("Rate limited, retrying in {}s", wait as i64), Some(wait)))
         }
         Err(ureq::Error::Status(code, _)) => Err((format!("API returned HTTP {code}"), None)),
@@ -215,19 +231,18 @@ fn refresh(app: &AppHandle) {
         state.lock().unwrap().updated_at = Some(Utc::now());
         return publish(app);
     }
-    {
+    let fetching_for = {
         let mut model = state.lock().unwrap();
-        let now = Instant::now();
         // Waiting out a 429: calling again only extends it. The scheduled retry fetches afterwards.
-        if !model.throttle.may_fetch(now) {
+        if !model.throttle.start(Instant::now()) {
             return;
         }
-        model.throttle.last_fetch = Some(now);
         let Model { store, state, .. } = &mut *model;
         let active = store.save_active(&mut state.saved_accounts);
-        model.active = active;
+        model.active = active.clone();
         model.save_state();
-    }
+        active
+    };
     // The network call runs without the lock, so the panel stays responsive.
     let credentials = state.lock().unwrap().store.active_credentials();
     let result = fetch_usage(credentials);
@@ -235,6 +250,12 @@ fn refresh(app: &AppHandle) {
     let mut fresh = Vec::new();
     {
         let mut model = state.lock().unwrap();
+        model.throttle.in_flight = false;
+        // A switch during the call: this reading belongs to the previous account, so fetch the new one.
+        if model.active != fetching_for {
+            drop(model);
+            return refresh(app);
+        }
         match result {
             Ok(rows) => {
                 model.rows = rows;
@@ -421,7 +442,7 @@ fn switch_account(app: AppHandle, model: State<Mutex<Model>>, email: String) {
                 Ok(()) => {
                     model.rows.clear();
                     // The limit is per account: the new one starts clean.
-                    model.throttle = Throttle { retry_scheduled: model.throttle.retry_scheduled, ..Default::default() };
+                    model.throttle = Throttle { retry_scheduled: model.throttle.retry_scheduled, in_flight: model.throttle.in_flight, ..Default::default() };
                     model.notice = Some(switched(&email));
                     model.active = Some(email);
                 }
@@ -519,13 +540,11 @@ fn main() {
 
             let data_dir = app.path().app_data_dir()?;
             let home = app.path().home_dir()?;
-            let config_dir = std::env::var("CLAUDE_CONFIG_DIR").ok();
+            let config_dir = std::env::var("CLAUDE_CONFIG_DIR").ok().filter(|d| !d.is_empty());
             let claude_dir = usage::claude_dir(config_dir.as_deref(), &home);
             // Claude Code keeps .claude.json next to its folder, or inside CLAUDE_CONFIG_DIR when set.
-            let claude_json = match config_dir.as_deref() {
-                Some(dir) if !dir.is_empty() => claude_dir.join(".claude.json"),
-                _ => home.join(".claude.json"),
-            };
+            let claude_json = if config_dir.is_some() { claude_dir.join(".claude.json") } else { home.join(".claude.json") };
+            let keychain_service = accounts::credentials_service(config_dir.as_deref());
             let state_path = data_dir.join("state.json");
             let mut state: AppState = std::fs::read_to_string(&state_path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
             if demo {
@@ -535,7 +554,8 @@ fn main() {
                 state.did_set_up_login_item = true;
                 let _ = app.autolaunch().enable();
             }
-            let model = Model {
+            let version = app.package_info().version.to_string();
+            let mut model = Model {
                 rows: if demo { demo_rows() } else { Vec::new() },
                 error: None,
                 updated_at: demo.then(Utc::now),
@@ -543,14 +563,12 @@ fn main() {
                 notice: None,
                 restart_ready: false,
                 throttle: Throttle::default(),
-                version: app.package_info().version.to_string(),
+                version: version.clone(),
                 demo,
                 state,
                 state_path,
-                store: Store { data_dir, claude_dir, claude_json },
+                store: Store { data_dir, claude_dir, claude_json, keychain_service },
             };
-            let version = app.package_info().version.to_string();
-            let mut model = model;
             if let Some(from) = model.state.updated_from.take() {
                 if from != version {
                     let text = format!("Updated to v{version}");
@@ -642,5 +660,14 @@ mod tests {
         assert!(!t.rate_limited(now, wait), "a second 429 does not schedule another");
         assert!(!t.may_fetch(now + Duration::from_secs(299)));
         assert!(t.may_fetch(now + wait));
+
+        let mut t = Throttle::default();
+        assert!(t.start(now), "the first fetch starts");
+        assert!(!t.start(now), "a second waits for the one in flight");
+        t.in_flight = false;
+        assert!(t.start(now));
+        t.in_flight = false;
+        t.rate_limited(now, wait);
+        assert!(!t.start(now), "a 429 blocks a new fetch");
     }
 }

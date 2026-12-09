@@ -36,4 +36,4 @@ jobs:
         run: |
           # Update packages need the signing key, which pull requests do not get; only releases sign.
           cli() { npx --yes @tauri-apps/cli@^2 build --config '{"bundle":{"createUpdaterArtifacts":false}}' "$@"; }
-          if [ "${{ matrix.bundles }}" = none ]; then cli --no-bundle; else cli --bundles ${{ matrix.bundles }}; fi
+          cli --bundles ${{ matrix.bundles }}

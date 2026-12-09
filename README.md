@@ -65,7 +65,7 @@ Requires [Claude Code](https://docs.claude.com/en/docs/claude-code) logged in wi
 
 ## How it works
 
-Claude Code stores its OAuth credentials in your login Keychain on macOS (item `Claude Code-credentials`, read with `/usr/bin/security`) and in `~/.claude/.credentials.json` (or under `CLAUDE_CONFIG_DIR`) on Windows and Linux. The app reads the access token and calls the same endpoint `/usage` uses:
+Claude Code stores its OAuth credentials in your login Keychain on macOS (item `Claude Code-credentials`, with a hash of `CLAUDE_CONFIG_DIR` appended when that is set; read with `/usr/bin/security`) and in `~/.claude/.credentials.json` (or under `CLAUDE_CONFIG_DIR`) on Windows and Linux. The app reads the access token and calls the same endpoint `/usage` uses:
 
 ```
 GET https://api.anthropic.com/api/oauth/usage
