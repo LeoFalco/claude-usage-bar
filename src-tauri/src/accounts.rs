@@ -6,6 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -48,18 +49,26 @@ pub struct Store {
     pub claude_dir: PathBuf,
     /// Claude Code's settings file with `oauthAccount`.
     pub claude_json: PathBuf,
+    /// Claude Code's Keychain item, from `credentials_service`.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub keychain_service: String,
 }
 
 impl Store {
     pub fn active(&self) -> Option<SavedAccount> {
+        // `/login` writes the credentials and .claude.json apart: skip a snapshot that saw .claude.json change.
+        // shortcut: a read that falls wholly between Claude Code's two writes still pairs them wrong; the gap is
+        // milliseconds once per /login. Upgrade to checking the token's account with the API if it ever happens.
+        let read_account = || oauth_account(&fs::read_to_string(&self.claude_json).ok()?);
+        let before = read_account()?;
         let credentials = self.active_credentials()?;
-        let oauth_account = oauth_account(&fs::read_to_string(&self.claude_json).ok()?)?;
-        Some(SavedAccount { credentials, oauth_account })
+        let after = read_account()?;
+        (email_of(&before) == email_of(&after)).then_some(SavedAccount { credentials, oauth_account: after })
     }
 
     pub fn active_credentials(&self) -> Option<String> {
         #[cfg(target_os = "macos")]
-        if let Some(data) = keychain::read(keychain::CLAUDE, None) {
+        if let Some(data) = keychain::read(&self.keychain_service, None) {
             return Some(data);
         }
         fs::read_to_string(self.claude_dir.join(".credentials.json")).ok().map(|s| s.trim().to_string())
@@ -67,7 +76,7 @@ impl Store {
 
     fn write_active_credentials(&self, credentials: &str) -> Result<(), String> {
         #[cfg(target_os = "macos")]
-        return keychain::write(keychain::CLAUDE, &keychain::user(), credentials);
+        return keychain::write(&self.keychain_service, &keychain::user(), credentials);
         #[cfg(not(target_os = "macos"))]
         write_private(&self.claude_dir.join(".credentials.json"), credentials)
     }
@@ -139,13 +148,29 @@ pub fn write_private(path: &Path, data: &str) -> Result<(), String> {
     let dir = path.parent().ok_or("bad path")?;
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let tmp = path.with_extension("tmp-claude-usage-bar");
-    fs::write(&tmp, data).map_err(|e| e.to_string())?;
+    // A stale temp file would keep its old mode, so always create it fresh.
+    let _ = fs::remove_file(&tmp);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        // Created 0600 from the start, so the secret is never readable by others, even after a crash.
+        let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp).map_err(|e| e.to_string())?;
+        file.write_all(data.as_bytes()).map_err(|e| e.to_string())?;
     }
+    #[cfg(not(unix))]
+    fs::write(&tmp, data).map_err(|e| e.to_string())?;
     fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
+/// Claude Code's Keychain item: a non-empty `CLAUDE_CONFIG_DIR` gets its own, named after the
+/// SHA-256 of the raw value as Claude Code does (no path resolving, a trailing slash counts).
+// shortcut: Claude Code NFC-normalizes the value first; differs only for non-ASCII paths typed decomposed.
+pub fn credentials_service(config_dir: Option<&str>) -> String {
+    match config_dir.filter(|d| !d.is_empty()) {
+        Some(dir) => format!("Claude Code-credentials-{}", &hex(&Sha256::digest(dir.as_bytes()))[..8]),
+        None => "Claude Code-credentials".into(),
+    }
 }
 
 pub fn hex(data: &[u8]) -> String {
@@ -168,11 +193,13 @@ mod keychain {
     use std::io::Write;
     use std::process::{Command, Stdio};
 
-    pub const CLAUDE: &str = "Claude Code-credentials";
     pub const SAVED: &str = "Claude Usage Bar account";
 
+    /// The account Claude Code writes its item under, or `-U` would add a second item beside it.
     pub fn user() -> String {
-        std::env::var("USER").unwrap_or_else(|_| "user".into())
+        let user = std::env::var("USER").unwrap_or_default();
+        let valid = !user.is_empty() && user.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c));
+        if valid { user } else { "claude-code-user".into() }
     }
 
     /// /usr/bin/security reuses the item's existing ACL, so there is no extra Keychain prompt.
@@ -249,6 +276,14 @@ mod tests {
     }
 
     #[test]
+    fn keychain_service_per_config_dir() {
+        assert_eq!(credentials_service(None), "Claude Code-credentials");
+        assert_eq!(credentials_service(Some("")), "Claude Code-credentials");
+        // printf /tmp/cfg | shasum -a 256
+        assert_eq!(credentials_service(Some("/tmp/cfg")), "Claude Code-credentials-519e587f");
+    }
+
+    #[test]
     fn keychain_output_as_text_or_hex() {
         assert_eq!(keychain_output("{\"a\":\"b\"}\n"), "{\"a\":\"b\"}");
         assert_eq!(keychain_output(&(hex(b"{\"a\":\"b\"}") + "\n")), "{\"a\":\"b\"}");
@@ -260,7 +295,7 @@ mod tests {
         // Outside macOS the whole store is files, so a full switch runs here; on macOS only the file helpers do.
         let dir = std::env::temp_dir().join(format!("cub-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        let store = Store { data_dir: dir.join("data"), claude_dir: dir.join(".claude"), claude_json: dir.join(".claude.json") };
+        let store = Store { data_dir: dir.join("data"), claude_dir: dir.join(".claude"), claude_json: dir.join(".claude.json"), keychain_service: credentials_service(None) };
         write_private(&store.claude_json, CLAUDE_JSON).unwrap();
         write_private(&store.claude_dir.join(".credentials.json"), r#"{"claudeAiOauth":{"accessToken":"A"}}"#).unwrap();
         #[cfg(not(target_os = "macos"))]
@@ -277,6 +312,13 @@ mod tests {
             store.forget("b@x.com", &mut saved);
             assert_eq!(saved, ["a@x.com"]);
             assert!(store.saved("b@x.com").is_none());
+            // A failed .claude.json write puts back the credentials from before the switch.
+            write_private(&store.claude_json, &replacing_oauth_account(&json!({"emailAddress": "b@x.com"}), CLAUDE_JSON).unwrap()).unwrap();
+            write_private(&store.claude_dir.join(".credentials.json"), r#"{"claudeAiOauth":{"accessToken":"C"}}"#).unwrap();
+            fs::create_dir(store.claude_json.with_extension("tmp-claude-usage-bar")).unwrap();
+            assert!(store.switch_to("a@x.com", &mut saved).is_err());
+            assert_eq!(crate::usage::access_token(&store.active_credentials().unwrap()).as_deref(), Some("C"));
+            assert_eq!(store.active().and_then(|a| a.email()).as_deref(), Some("b@x.com"));
         }
         #[cfg(unix)]
         {
