@@ -17,9 +17,9 @@ python3 -m http.server -d ui 8765                 # the panel alone with ui/samp
 
 Logic stays in Rust: the page only lays out the `view` the app sends.
 
-## PR titles decide releases
+## Commit messages decide releases
 
-Every merge to main publishes a release when the PR title asks for one, so the title follows Conventional Commits and its type is the release decision: `feat!:` major, `feat:` minor, `fix:`/`perf:` patch, anything else no release. PRs merge by squash, so the title becomes the commit on main. A change users do not see is never `feat` or `fix`.
+Every merge to main publishes a release when a commit it brings asks for one, so every commit subject follows Conventional Commits and its type is the release decision: `feat!:` major, `feat:` minor, `fix:`/`perf:` patch, anything else no release. PRs merge by rebase (the only method the repo allows), so each commit of the branch lands on main as is: no merge commits, rebase onto main instead. The PR title follows the same format and names the highest type among its commits. A change users do not see is never `feat` or `fix`.
 
 Installed apps update themselves from each release (`latest.json`, signed with the `TAURI_SIGNING_PRIVATE_KEY` secret). A bad `feat` or `fix` merge reaches every user within hours, so it needs the same evidence as any release.
 
