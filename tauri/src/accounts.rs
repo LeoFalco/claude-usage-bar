@@ -334,6 +334,8 @@ mod tests {
         assert!(expires_soon(creds, 1000 - 60_000));
         assert!(!expires_soon(creds, 1000 - 600_000));
         assert!(!expires_soon("{}", 0));
+        assert_eq!(refresh_token(creds).as_deref(), Some("R"));
+        assert!(refresh_token("{}").is_none());
         let body = refresh_request(creds).unwrap();
         assert_eq!(body["refresh_token"], "R");
         assert_eq!(body["scope"], "user:inference user:profile");
