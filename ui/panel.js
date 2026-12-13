@@ -90,7 +90,8 @@ function accountRow(email) {
   item.setAttribute("aria-checked", String(active));
   row.append(item);
   if (!active) {
-    const forget = button("icon", "✕", () => { confirming = email; render(view); });
+    const forget = button("icon", "", () => { confirming = email; render(view); });
+    forget.append($("dismiss").firstElementChild.cloneNode(true));
     forget.setAttribute("aria-label", `Forget ${email}`);
     row.append(forget);
   }
