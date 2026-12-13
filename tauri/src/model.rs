@@ -265,13 +265,14 @@ impl Model {
         let room = usage::most_room(&tops, usage::summary(&self.reading.rows, now).map(|(p, _)| p));
         let others: Vec<Value> = emails
             .iter()
-            .zip(readings.iter().zip(summaries).zip(&tops))
+            .zip(readings.iter().zip(summaries))
             .enumerate()
-            .map(|(i, (email, ((other, summary), top)))| {
+            .map(|(i, (email, (other, summary)))| {
                 json!({
                     "email": email,
                     "percent": summary.as_ref().map(|(p, _)| usage::round(*p)),
-                    "level": top.and_then(usage::level),
+                    // Coloured by the percent it shows, so number and bar always agree.
+                    "level": summary.as_ref().and_then(|(p, _)| usage::level(*p)),
                     "caption": other.error.clone().or(summary.map(|(_, text)| text)).unwrap_or_else(|| "Not read yet".into()),
                     "mostRoom": room == Some(i),
                     "error": other.error,
@@ -362,6 +363,19 @@ mod tests {
         // A stale reading kept for the account that is active now does not count as another's.
         m.others.insert("a@x.com".into(), Reading { rows: vec![UsageRow::new("g", "Weekly", 95.0, later)], error: None });
         assert!(!m.menu_bar_text().ends_with(" •"));
+    }
+
+    #[test]
+    fn another_account_is_coloured_by_the_percent_it_shows() {
+        let mut m = model(Some("a@x.com"), &["a@x.com", "b@x.com"]);
+        let past = Some(Utc::now() - TimeDelta::hours(1));
+        let later = Some(Utc::now() + TimeDelta::days(3));
+        m.others.insert("b@x.com".into(), Reading { rows: vec![UsageRow::new("g", "Weekly", 95.0, later)], error: Some("Login expired".into()) });
+        let other = &m.view(false)["others"][0];
+        assert_eq!((&other["percent"], &other["level"]), (&json!(95), &json!("high")), "a failed reading keeps its colour");
+        m.others.insert("b@x.com".into(), Reading { rows: vec![UsageRow::new("g", "Session", 95.0, past), UsageRow::new("g", "Weekly", 75.0, later)], error: None });
+        let other = &m.view(false)["others"][0];
+        assert_eq!((&other["percent"], &other["level"]), (&json!(95), &json!("high")));
     }
 
     #[test]
