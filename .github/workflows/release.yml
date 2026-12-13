@@ -1,6 +1,6 @@
 name: Release
 
-# Every merge to main releases when its PR title asks for it (Conventional Commits):
+# Every merge to main releases when one of its commits asks for it (Conventional Commits; PRs merge by rebase):
 # a breaking change (`feat!:` or `BREAKING CHANGE`) bumps the major, `feat:` the minor,
 # `fix:` and `perf:` the patch. Other types (docs, chore, ci, test, refactor) release nothing.
 # Pushing a `vX.Y.Z` tag by hand still releases that exact version.
