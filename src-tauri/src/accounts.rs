@@ -179,6 +179,7 @@ pub fn hex(data: &[u8]) -> String {
 
 /// `security find-generic-password -w` prints the data as text, or as hex when it is not
 /// printable. Everything stored here is JSON, which starts with "{".
+#[cfg(any(target_os = "macos", test))]
 pub fn keychain_output(output: &str) -> String {
     let text = output.trim();
     if text.starts_with('{') || !text.len().is_multiple_of(2) {
