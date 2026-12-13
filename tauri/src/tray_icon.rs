@@ -1,7 +1,19 @@
 //! Tray icon for Windows and Linux, where the tray shows an image, not text: the highest usage
 //! drawn as digits. macOS shows the text title instead.
 
-pub const SIZE: u32 = 32;
+use tauri::image::Image;
+
+const SIZE: u32 = 32;
+
+/// The icon for the highest usage, "!" when the last reading failed with nothing to show.
+pub fn image(top: Option<i64>, failed: bool) -> Image<'static> {
+    let digits = match (failed, top) {
+        (true, _) => "!".to_string(),
+        (_, Some(p)) => p.min(999).to_string(),
+        (_, None) => "-".to_string(),
+    };
+    Image::new_owned(render(&digits, color(top, failed)), SIZE, SIZE)
+}
 
 /// 3x5 pixel glyphs, one row per string, '#' lit.
 fn glyph(c: char) -> [&'static str; 5] {
@@ -21,20 +33,20 @@ fn glyph(c: char) -> [&'static str; 5] {
     }
 }
 
-/// White below 50%, then yellow, orange and red from 50, 70 and 90%, like the old Windows app.
-pub fn color(percent: Option<i64>, error: bool) -> [u8; 4] {
-    match (error, percent) {
-        (true, _) => [0xff, 0x45, 0x3a, 0xff],
-        (_, Some(p)) if p >= 90 => [0xff, 0x45, 0x3a, 0xff],
-        (_, Some(p)) if p >= 70 => [0xff, 0x9f, 0x0a, 0xff],
-        (_, Some(p)) if p >= 50 => [0xff, 0xd6, 0x0a, 0xff],
+/// White below 50%, then yellow from 50%, then the panel's orange and red steps, like the old Windows app.
+fn color(percent: Option<i64>, error: bool) -> [u8; 4] {
+    let level = percent.and_then(|p| crate::usage::level(p as f64));
+    match (error, level, percent) {
+        (true, _, _) | (_, Some("high"), _) => [0xff, 0x45, 0x3a, 0xff],
+        (_, Some(_), _) => [0xff, 0x9f, 0x0a, 0xff],
+        (_, _, Some(p)) if p >= 50 => [0xff, 0xd6, 0x0a, 0xff],
         _ => [0xff, 0xff, 0xff, 0xff],
     }
 }
 
 /// RGBA pixels of a SIZE x SIZE icon: the text centered, each glyph pixel scaled up, with a dark
 /// outline so it reads on light and dark panels alike.
-pub fn render(text: &str, rgba: [u8; 4]) -> Vec<u8> {
+fn render(text: &str, rgba: [u8; 4]) -> Vec<u8> {
     let chars: Vec<char> = text.chars().take(3).collect();
     let n = chars.len().max(1) as u32;
     // Widest scale that fits: n glyphs of 3 columns plus 1-column gaps, inside a 1px outline.
