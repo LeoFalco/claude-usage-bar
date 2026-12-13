@@ -719,9 +719,9 @@ fn main() {
             {
                 use tauri::window::{Effect, EffectState, EffectsBuilder};
                 app.set_activation_policy(tauri::ActivationPolicy::Accessory);
-                // The translucent material and corner radius of native menus.
+                // The translucent material and corner radius of native popovers.
                 if let Some(panel) = app.get_webview_window(PANEL) {
-                    let effects = EffectsBuilder::new().effect(Effect::Menu).state(EffectState::Active).radius(12.0).build();
+                    let effects = EffectsBuilder::new().effect(Effect::Popover).state(EffectState::Active).radius(12.0).build();
                     let _ = panel.set_effects(effects);
                 }
             }
