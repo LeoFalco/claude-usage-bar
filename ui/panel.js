@@ -30,20 +30,25 @@ function button(className, text, onClick) {
 function usageRow(row) {
   const box = el("div", "row");
   const head = el("div", "row-head");
-  const percent = el("span", row.alert ? "alert" : "", `${row.alert ? "⚠︎ " : ""}${row.percent}%`);
-  head.append(el("span", "", row.title), percent);
-  box.append(head, bar(row.percent));
+  head.append(el("span", "", row.title), percent(row));
+  box.append(head, bar(row));
   if (row.reset) box.append(el("p", "caption", row.reset));
   if (row.projection) box.append(el("p", row.projection.kind, row.projection.text));
   return box;
 }
 
-function bar(percent) {
-  const node = el("div", percent >= 90 ? "bar high" : percent >= 70 ? "bar warn" : "bar");
+// row.level: "high", "warn" or null, decided by the app.
+function percent(row) {
+  const high = row.level === "high";
+  return el("span", high ? "alert" : "", `${high ? "⚠︎ " : ""}${row.percent}%`);
+}
+
+function bar(row) {
+  const node = el("div", row.level ? `bar ${row.level}` : "bar");
   node.setAttribute("role", "img");
-  node.setAttribute("aria-label", `${percent} percent used`);
+  node.setAttribute("aria-label", `${row.percent} percent used`);
   const fill = el("div");
-  fill.style.width = `${Math.min(Math.max(percent, 0), 100)}%`;
+  fill.style.width = `${Math.min(Math.max(row.percent, 0), 100)}%`;
   node.append(fill);
   return node;
 }
@@ -53,7 +58,7 @@ function groupBox(group) {
   const head = el("p", "group-head");
   head.append(el("b", "", group.title), el("span", "", group.reset || ""));
   box.append(head, ...group.rows.map(usageRow));
-  if (group.tooEarly && group.rows.every((r) => !r.projection)) box.append(el("p", "caption", "Too early in the window to project the pace"));
+  if (group.tooEarly) box.append(el("p", "caption", group.tooEarly));
   return box;
 }
 
@@ -65,10 +70,10 @@ function otherAccount(other) {
   const top = el("span", "other-top");
   top.append(el("span", "other-email", other.email));
   if (other.mostRoom) top.append(el("span", "tag", "Most room"));
-  if (other.percent !== null) top.append(el("span", other.percent >= 90 ? "alert" : "", `${other.percent >= 90 ? "⚠︎ " : ""}${other.percent}%`));
+  if (other.percent !== null) top.append(percent(other));
   head.append(top);
-  if (other.percent !== null) head.append(bar(other.percent));
-  head.append(el("span", other.error ? "caption alert" : "caption", other.error || other.summary || "Not read yet"));
+  if (other.percent !== null) head.append(bar(other));
+  head.append(el("span", other.error ? "caption alert" : "caption", other.caption));
   box.append(head);
   if (open) {
     box.append(...other.groups.map(groupBox));

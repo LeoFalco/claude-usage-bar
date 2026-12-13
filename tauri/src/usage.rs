@@ -3,7 +3,24 @@
 
 use chrono::{DateTime, Local, TimeDelta, Timelike, Utc};
 use serde::{Deserialize, Deserializer};
-use std::path::{Path, PathBuf};
+use std::fmt;
+use std::time::Duration;
+
+/// From this percentage a limit counts as nearly used up, everywhere it is shown.
+pub const HIGH: f64 = 90.0;
+/// From this percentage a limit's bar turns orange.
+pub const WARN: f64 = 70.0;
+
+/// The color step of a usage bar: "high", "warn" or none.
+pub fn level(percent: f64) -> Option<&'static str> {
+    if percent >= HIGH {
+        Some("high")
+    } else if percent >= WARN {
+        Some("warn")
+    } else {
+        None
+    }
+}
 
 /// One line of the panel: a plan limit and how much of it is used.
 #[derive(Debug, Clone, PartialEq)]
@@ -67,7 +84,7 @@ fn date<'de, D: Deserializer<'de>>(d: D) -> Result<Option<DateTime<Utc>>, D::Err
 
 /// The API sends microsecond precision ("2025-10-17T19:00:00.123456+00:00"); the fraction is
 /// dropped so alert keys and the other apps that read the same data agree on the minute.
-pub fn parse_iso_date(raw: &str) -> Option<DateTime<Utc>> {
+fn parse_iso_date(raw: &str) -> Option<DateTime<Utc>> {
     let date = DateTime::parse_from_rfc3339(raw).ok()?.with_timezone(&Utc);
     date.with_nanosecond(0)
 }
@@ -85,7 +102,7 @@ fn title_case(group: &str) -> String {
         .join(" ")
 }
 
-pub fn decode(json: &str) -> Result<Vec<UsageRow>, serde_json::Error> {
+fn decode(json: &str) -> Result<Vec<UsageRow>, serde_json::Error> {
     let raw: Raw = serde_json::from_str(json)?;
     if let Some(limits) = raw.limits.filter(|l| !l.is_empty()) {
         return Ok(limits
@@ -114,43 +131,76 @@ pub fn decode(json: &str) -> Result<Vec<UsageRow>, serde_json::Error> {
         .collect())
 }
 
-/// Halves round away from zero, like Swift's `rounded()`.
+#[derive(Debug, PartialEq)]
+pub enum FetchError {
+    /// The access token was turned down: it needs a renewal.
+    Unauthorized,
+    /// HTTP 429, with how long the server asks to wait.
+    RateLimited(Duration),
+    Failed(String),
+}
+
+impl fmt::Display for FetchError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            FetchError::Unauthorized => f.write_str("Token expired: open Claude Code once to refresh it"),
+            FetchError::RateLimited(wait) => write!(f, "Rate limited, retrying in {}s", wait.as_secs()),
+            FetchError::Failed(message) => f.write_str(message),
+        }
+    }
+}
+
+/// Reads one account's usage with its OAuth access token.
+pub fn fetch(access_token: Option<String>) -> Result<Vec<UsageRow>, FetchError> {
+    let token = access_token.ok_or(FetchError::Failed("Not logged in: run claude and /login".into()))?;
+    let response = crate::http::agent()
+        .get("https://api.anthropic.com/api/oauth/usage")
+        .header("Authorization", &format!("Bearer {token}"))
+        .header("anthropic-beta", "oauth-2025-04-20")
+        .call();
+    let mut response = response.map_err(|e| FetchError::Failed(e.to_string()))?;
+    match response.status().as_u16() {
+        200..=299 => {
+            let body = response.body_mut().read_to_string().map_err(|e| FetchError::Failed(e.to_string()))?;
+            decode(&body).map_err(|e| FetchError::Failed(format!("Unexpected response: {e}")))
+        }
+        401 => Err(FetchError::Unauthorized),
+        429 => {
+            let wait = response.headers().get("Retry-After").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<f64>().ok());
+            // A huge value would panic Duration::from_secs_f64.
+            Err(FetchError::RateLimited(Duration::from_secs_f64(wait.filter(|w| w.is_finite()).unwrap_or(60.0).clamp(0.0, 3600.0))))
+        }
+        code => Err(FetchError::Failed(format!("API returned HTTP {code}"))),
+    }
+}
+
 pub fn round(value: f64) -> i64 {
     value.round() as i64
 }
 
-/// Menu bar title: the highest usage per limit group, in API order, e.g. "23% · 41%".
-pub fn menu_bar_title(rows: &[UsageRow]) -> String {
-    let mut top: Vec<(&str, f64)> = Vec::new();
+/// Rows by limit group, groups in API order.
+fn by_group(rows: &[UsageRow]) -> Vec<(&str, Vec<&UsageRow>)> {
+    let mut groups: Vec<(&str, Vec<&UsageRow>)> = Vec::new();
     for row in rows {
-        match top.iter_mut().find(|(g, _)| *g == row.group) {
-            Some(entry) => entry.1 = entry.1.max(row.percent),
-            None => top.push((&row.group, row.percent)),
+        match groups.iter_mut().find(|(g, _)| *g == row.group) {
+            Some((_, list)) => list.push(row),
+            None => groups.push((&row.group, vec![row])),
         }
     }
-    if top.is_empty() {
-        return "–".into();
-    }
-    top.iter().map(|(_, p)| format!("{}%", round(*p))).collect::<Vec<_>>().join(" · ")
+    groups
 }
 
-/// Pulls the OAuth access token out of the JSON Claude Code stores (Keychain or .credentials.json).
-pub fn access_token(credentials: &str) -> Option<String> {
-    let value: serde_json::Value = serde_json::from_str(credentials).ok()?;
-    value.get("claudeAiOauth")?.get("accessToken")?.as_str().map(String::from)
-}
-
-/// Where Claude Code keeps its folder: `CLAUDE_CONFIG_DIR`, or `~/.claude`.
-pub fn claude_dir(config_dir: Option<&str>, home: &Path) -> PathBuf {
-    match config_dir {
-        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
-        _ => home.join(".claude"),
-    }
+/// Menu bar title: the highest usage per limit group, in API order, e.g. "23% · 41%".
+pub fn menu_bar_title(rows: &[UsageRow]) -> String {
+    by_group(rows)
+        .iter()
+        .map(|(_, list)| format!("{}%", round(list.iter().map(|r| r.percent).fold(f64::MIN, f64::max))))
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 /// "resets in 2h 14m" style countdown.
-pub fn reset_description(date: Option<DateTime<Utc>>, now: DateTime<Utc>) -> String {
-    let Some(date) = date else { return String::new() };
+fn reset_description(date: DateTime<Utc>, now: DateTime<Utc>) -> String {
     let minutes = ((date - now).num_seconds() / 60).max(0);
     let (d, h, m) = (minutes / 1440, minutes % 1440 / 60, minutes % 60);
     if d > 0 {
@@ -163,13 +213,15 @@ pub fn reset_description(date: Option<DateTime<Utc>>, now: DateTime<Utc>) -> Str
 }
 
 /// "Mon, 30 Nov at 12:24" in local time.
-pub fn when(date: DateTime<Utc>) -> String {
+fn when(date: DateTime<Utc>) -> String {
     date.with_timezone(&Local).format("%a, %-d %b at %H:%M").to_string()
 }
 
 /// Where a limit ends up if usage keeps the pace it has had since the window started.
 #[derive(Debug, Clone, PartialEq)]
-pub enum Projection {
+enum Projection {
+    /// Too little of the window has passed to tell the pace.
+    TooEarly,
     /// The limit lasts until reset, ending near this percentage.
     Lasts(f64),
     /// The limit hits 100% at this date, before the reset.
@@ -184,15 +236,16 @@ fn window_length(group: &str) -> Option<f64> {
     }
 }
 
-/// Linear projection from the average pace since the window started.
-/// None for unknown windows or too early in the window to tell.
-pub fn projection(row: &UsageRow, now: DateTime<Utc>) -> Option<Projection> {
+/// Linear projection from the average pace since the window started. None for unknown windows.
+fn projection(row: &UsageRow, now: DateTime<Utc>) -> Option<Projection> {
     let length = window_length(&row.group)?;
-    let left = (row.resets_at? - now).num_milliseconds() as f64 / 1000.0;
-    let elapsed = length - left;
-    // shortcut: linear average since window start, ignores daily rhythm; upgrade to a recent-window rate if it misleads.
-    if elapsed < length * 0.05 || elapsed > length {
+    let elapsed = length - (row.resets_at? - now).num_milliseconds() as f64 / 1000.0;
+    if !(0.0..=length).contains(&elapsed) {
         return None;
+    }
+    // shortcut: linear average since window start, ignores daily rhythm; upgrade to a recent-window rate if it misleads.
+    if elapsed < length * 0.05 {
+        return Some(Projection::TooEarly);
     }
     if row.percent >= 100.0 {
         return Some(Projection::RunsOut(now));
@@ -203,13 +256,6 @@ pub fn projection(row: &UsageRow, now: DateTime<Utc>) -> Option<Projection> {
     }
     let seconds = (100.0 - row.percent) * elapsed / row.percent;
     Some(Projection::RunsOut(now + TimeDelta::milliseconds((seconds * 1000.0) as i64)))
-}
-
-/// True while a known window is too young for `projection` to guess, so the panel can say so.
-pub fn too_early(row: &UsageRow, now: DateTime<Utc>) -> bool {
-    let (Some(length), Some(resets_at)) = (window_length(&row.group), row.resets_at) else { return false };
-    let elapsed = length - (resets_at - now).num_seconds() as f64;
-    (0.0..length * 0.05).contains(&elapsed)
 }
 
 /// "Updated just now", "Updated 4 min ago", or the time once it is over an hour old.
@@ -223,46 +269,43 @@ pub fn updated_ago(updated: DateTime<Utc>, now: DateTime<Utc>) -> String {
 
 /// The panel's sections: one per limit group, in API order, with the reset shown once when the
 /// group's rows share it. Rows lose the group name they repeat ("Weekly · Fable" -> "Fable").
+/// `tooEarly` is said when no row of the group can be projected yet because its window just started.
 pub fn panel_groups(rows: &[UsageRow], now: DateTime<Utc>) -> serde_json::Value {
-    let mut groups: Vec<(&str, Vec<&UsageRow>)> = Vec::new();
-    for row in rows {
-        match groups.iter_mut().find(|(g, _)| *g == row.group) {
-            Some((_, list)) => list.push(row),
-            None => groups.push((&row.group, vec![row])),
-        }
-    }
-    let reset_text = |d: DateTime<Utc>| format!("{} · {}", reset_description(Some(d), now), when(d));
-    groups
+    let reset_text = |d: DateTime<Utc>| format!("{} · {}", reset_description(d, now), when(d));
+    by_group(rows)
         .into_iter()
         .map(|(group, list)| {
             let title = title_case(group);
             let shared = list.iter().all(|r| r.resets_at == list[0].resets_at);
+            let projections: Vec<_> = list.iter().map(|row| projection(row, now)).collect();
             let rows: Vec<_> = list
                 .iter()
-                .map(|row| {
+                .zip(&projections)
+                .map(|(row, projection)| {
                     let label = match row.title.strip_prefix(&title) {
                         Some("") => "All models",
                         Some(rest) => rest.strip_prefix(" · ").unwrap_or(&row.title),
                         None => &row.title,
                     };
-                    let projection = match projection(row, now) {
-                        Some(Projection::Lasts(p)) => serde_json::json!({"kind": "lasts", "text": format!("At this pace: lasts, about {}% at reset", round(p))}),
-                        Some(Projection::RunsOut(d)) => serde_json::json!({"kind": "runsOut", "text": format!("At this pace: runs out {}", when(d))}),
-                        None => serde_json::Value::Null,
+                    let projection = match projection {
+                        Some(Projection::Lasts(p)) => serde_json::json!({"kind": "lasts", "text": format!("At this pace: lasts, about {}% at reset", round(*p))}),
+                        Some(Projection::RunsOut(d)) => serde_json::json!({"kind": "runsOut", "text": format!("At this pace: runs out {}", when(*d))}),
+                        _ => serde_json::Value::Null,
                     };
                     serde_json::json!({
                         "title": label,
                         "percent": round(row.percent),
-                        "alert": row.percent >= 90.0,
+                        "level": level(row.percent),
                         "reset": if shared { None } else { row.resets_at.map(reset_text) },
                         "projection": projection,
                     })
                 })
                 .collect();
+            let projected = projections.iter().any(|p| matches!(p, Some(Projection::Lasts(_) | Projection::RunsOut(_))));
             serde_json::json!({
                 "title": title,
                 "reset": if shared { list[0].resets_at.map(reset_text) } else { None },
-                "tooEarly": list.iter().any(|r| too_early(r, now)),
+                "tooEarly": (!projected && projections.contains(&Some(Projection::TooEarly))).then_some("Too early in the window to project the pace"),
                 "rows": rows,
             })
         })
@@ -272,7 +315,7 @@ pub fn panel_groups(rows: &[UsageRow], now: DateTime<Utc>) -> serde_json::Value 
 /// The fullest limit of an account, for its one-line entry: (percent, "Weekly · Fable 71% · resets in 2d 4h").
 pub fn summary(rows: &[UsageRow], now: DateTime<Utc>) -> Option<(f64, String)> {
     let top = rows.iter().max_by(|a, b| a.percent.total_cmp(&b.percent))?;
-    let reset = top.resets_at.map(|d| format!(" · {}", reset_description(Some(d), now))).unwrap_or_default();
+    let reset = top.resets_at.map(|d| format!(" · {}", reset_description(d, now))).unwrap_or_default();
     Some((top.percent, format!("{} {}%{reset}", top.title, round(top.percent))))
 }
 
@@ -290,9 +333,9 @@ pub enum AlertLevel {
     High = 2,
 }
 
-/// `High` from 90% used; `Pace` when the current pace runs out before the reset.
+/// `High` from HIGH% used; `Pace` when the current pace runs out before the reset.
 pub fn alert_level(row: &UsageRow, now: DateTime<Utc>) -> AlertLevel {
-    if row.percent >= 90.0 {
+    if row.percent >= HIGH {
         AlertLevel::High
     } else if matches!(projection(row, now), Some(Projection::RunsOut(_))) {
         AlertLevel::Pace
@@ -306,7 +349,6 @@ pub fn alert_level(row: &UsageRow, now: DateTime<Utc>) -> AlertLevel {
 #[derive(Debug, Clone, PartialEq)]
 pub struct UsageAlert {
     pub key: String,
-    pub level: AlertLevel,
     pub title: String,
     pub body: String,
 }
@@ -330,7 +372,7 @@ pub fn alerts(rows: &[UsageRow], now: DateTime<Utc>) -> Vec<UsageAlert> {
                     row.resets_at.map(|d| format!("Resets {}.", when(d))).unwrap_or_default(),
                 ),
             };
-            Some(UsageAlert { key: format!("{}|{window}|{}", row.title, level as i32), level, title, body })
+            Some(UsageAlert { key: format!("{}|{window}|{}", row.title, level as i32), title, body })
         })
         .collect()
 }
@@ -381,29 +423,16 @@ mod tests {
 
     #[test]
     fn empty_response_and_bad_date() {
-        assert_eq!(menu_bar_title(&decode("{}").unwrap()), "–");
+        assert_eq!(decode("{}").unwrap(), []);
         assert!(decode(r#"{"five_hour": {"utilization": 1, "resets_at": "soon"}}"#).is_err());
-    }
-
-    #[test]
-    fn reads_token_and_claude_dir() {
-        assert_eq!(access_token(r#"{"claudeAiOauth":{"accessToken":"sk-ant-oat01-x"}}"#).as_deref(), Some("sk-ant-oat01-x"));
-        assert_eq!(access_token("{}"), None);
-        assert_eq!(access_token("not json"), None);
-        assert_eq!(access_token("[]"), None);
-        let home = Path::new("home");
-        assert_eq!(claude_dir(None, home), home.join(".claude"));
-        assert_eq!(claude_dir(Some(""), home), home.join(".claude"));
-        assert_eq!(claude_dir(Some("cfg"), home), PathBuf::from("cfg"));
     }
 
     #[test]
     fn reset_countdown() {
         let now = at(1_000_000);
-        assert_eq!(reset_description(Some(now + TimeDelta::minutes(134)), now), "resets in 2h 14m");
-        assert_eq!(reset_description(Some(now + TimeDelta::days(3) + TimeDelta::hours(5)), now), "resets in 3d 5h");
-        assert_eq!(reset_description(Some(now - TimeDelta::seconds(60)), now), "resets in 0m");
-        assert_eq!(reset_description(None, now), "");
+        assert_eq!(reset_description(now + TimeDelta::minutes(134), now), "resets in 2h 14m");
+        assert_eq!(reset_description(now + TimeDelta::days(3) + TimeDelta::hours(5), now), "resets in 3d 5h");
+        assert_eq!(reset_description(now - TimeDelta::seconds(60), now), "resets in 0m");
     }
 
     #[test]
@@ -417,8 +446,9 @@ mod tests {
         // 2 days elapsed at 50%: 25% a day, hits 100% two days from now.
         assert_eq!(projection(&weekly(50.0, 5.0), now), Some(Projection::RunsOut(now + TimeDelta::days(2))));
         assert_eq!(projection(&weekly(100.0, 3.0), now), Some(Projection::RunsOut(now)));
-        // Too early in the window, unknown group, or no reset date: no guess.
-        assert_eq!(projection(&weekly(5.0, 6.9), now), None);
+        // Too early in the window, a window that has reset, unknown group, or no reset date: no guess.
+        assert_eq!(projection(&weekly(5.0, 6.9), now), Some(Projection::TooEarly));
+        assert_eq!(projection(&weekly(5.0, -1.0), now), None);
         assert_eq!(projection(&UsageRow::new("monthly", "M", 10.0, Some(now + TimeDelta::days(1))), now), None);
         assert_eq!(projection(&UsageRow::new("weekly", "W", 10.0, None), now), None);
         // Session window is 5h: 1h elapsed at 10% ends near 50%.
@@ -436,8 +466,8 @@ mod tests {
         assert_eq!(alert_level(&calm, now), AlertLevel::None);
         assert_eq!(alert_level(&fast, now), AlertLevel::Pace);
         assert_eq!(alert_level(&high, now), AlertLevel::High);
-        let levels: Vec<_> = alerts(&[calm, fast.clone(), high.clone()], now).iter().map(|a| a.level).collect();
-        assert_eq!(levels, [AlertLevel::Pace, AlertLevel::High]);
+        let titles: Vec<_> = alerts(&[calm, fast.clone(), high.clone()], now).into_iter().map(|a| a.title).collect();
+        assert_eq!(titles, ["Weekly: heavy usage", "Weekly: 92% used"]);
         // Same limit, window and level give the same key; another level does not.
         assert_eq!(alerts(std::slice::from_ref(&fast), now)[0].key, alerts(std::slice::from_ref(&fast), now + TimeDelta::seconds(60))[0].key);
         assert_ne!(alerts(&[fast], now)[0].key, alerts(&[high], now)[0].key);
@@ -454,20 +484,23 @@ mod tests {
         ];
         let groups = panel_groups(&rows, now);
         assert_eq!(groups[0]["title"], "Session");
-        assert_eq!(groups[0]["rows"][0]["alert"], true);
+        assert_eq!(groups[0]["rows"][0]["level"], "high");
         assert_eq!(groups[1]["title"], "Weekly");
         assert!(groups[1]["reset"].as_str().unwrap().starts_with("resets in 6d 16h · "));
         assert_eq!(groups[1]["rows"][0]["title"], "All models");
         assert_eq!(groups[1]["rows"][1]["title"], "Fable");
         assert_eq!(groups[1]["rows"][1]["reset"], serde_json::Value::Null);
         // Day 1 of 7: no projection yet, and the panel says why.
-        assert_eq!(groups[1]["tooEarly"], true);
-        assert_eq!(groups[0]["tooEarly"], false);
+        assert!(groups[1]["tooEarly"].is_string());
+        assert!(groups[0]["tooEarly"].is_null());
         // Different resets in one group: each row keeps its own.
         let split = [UsageRow::new("weekly", "Weekly", 1.0, weekly_reset), UsageRow::new("weekly", "Weekly · Opus", 2.0, None)];
         let groups = panel_groups(&split, now);
         assert_eq!(groups[0]["reset"], serde_json::Value::Null);
         assert!(groups[0]["rows"][0]["reset"].is_string());
+        // One row already has a pace to show: the group is not "too early".
+        let mixed = [UsageRow::new("weekly", "Weekly", 1.0, weekly_reset), UsageRow::new("weekly", "Weekly · Opus", 20.0, Some(now + TimeDelta::days(5)))];
+        assert!(panel_groups(&mixed, now)[0]["tooEarly"].is_null());
     }
 
     #[test]
@@ -489,11 +522,5 @@ mod tests {
         assert_eq!(updated_ago(now - TimeDelta::seconds(20), now), "Updated just now");
         assert_eq!(updated_ago(now - TimeDelta::minutes(4), now), "Updated 4 min ago");
         assert!(updated_ago(now - TimeDelta::minutes(90), now).starts_with("Updated at "));
-    }
-
-    #[test]
-    fn rounds_halves_up() {
-        assert_eq!(round(2.5), 3);
-        assert_eq!(round(23.4), 23);
     }
 }

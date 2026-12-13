@@ -4,23 +4,26 @@
 //! Claude Code keeps the login in the Keychain on macOS and in `.credentials.json` elsewhere, and
 //! the account it shows in `oauthAccount` of `.claude.json`; a switch replaces both.
 
+use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub fn oauth_account(claude_json: &str) -> Option<Value> {
+pub const LOGIN_EXPIRED: &str = "Login expired: run claude, then /login as this account";
+
+fn oauth_account(claude_json: &str) -> Option<Value> {
     let root: Value = serde_json::from_str(claude_json).ok()?;
     root.get("oauthAccount").filter(|v| v.is_object()).cloned()
 }
 
-pub fn email_of(account: &Value) -> Option<String> {
+fn email_of(account: &Value) -> Option<String> {
     account.get("emailAddress")?.as_str().map(String::from)
 }
 
 /// Replaces only `oauthAccount`, keeping every other key (and their order) Claude Code stores in the file.
-pub fn replacing_oauth_account(account: &Value, claude_json: &str) -> Result<String, String> {
+fn replacing_oauth_account(account: &Value, claude_json: &str) -> Result<String, String> {
     let mut root: Value = serde_json::from_str(claude_json).map_err(|e| e.to_string())?;
     let object = root.as_object_mut().ok_or("~/.claude.json is not a JSON object")?;
     object.insert("oauthAccount".into(), account.clone());
@@ -28,22 +31,28 @@ pub fn replacing_oauth_account(account: &Value, claude_json: &str) -> Result<Str
 }
 
 /// Claude Code's own OAuth client and token endpoint: a saved login is renewed exactly as Claude Code renews it.
-pub const TOKEN_URL: &str = "https://platform.claude.com/v1/oauth/token";
+const TOKEN_URL: &str = "https://platform.claude.com/v1/oauth/token";
 const CLIENT_ID: &str = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
 
-/// True when the access token is gone or runs out within five minutes.
-pub fn expires_soon(credentials: &str, now_ms: i64) -> bool {
+/// The OAuth access token in the JSON Claude Code stores (Keychain or .credentials.json).
+pub fn access_token(credentials: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(credentials).ok()?;
+    value.get("claudeAiOauth")?.get("accessToken")?.as_str().map(String::from)
+}
+
+/// True when the access token runs out within five minutes.
+fn expires_soon(credentials: &str, now_ms: i64) -> bool {
     let Ok(root) = serde_json::from_str::<Value>(credentials) else { return false };
     root["claudeAiOauth"]["expiresAt"].as_i64().is_some_and(|at| at - now_ms < 5 * 60 * 1000)
 }
 
-pub fn refresh_token(credentials: &str) -> Option<String> {
+fn refresh_token(credentials: &str) -> Option<String> {
     let root: Value = serde_json::from_str(credentials).ok()?;
     Some(root["claudeAiOauth"]["refreshToken"].as_str()?.to_string())
 }
 
 /// The JSON body Claude Code posts to TOKEN_URL to renew a login.
-pub fn refresh_request(credentials: &str) -> Option<Value> {
+fn refresh_request(credentials: &str) -> Option<Value> {
     let root: Value = serde_json::from_str(credentials).ok()?;
     let oauth = root.get("claudeAiOauth")?;
     let mut body = json!({"grant_type": "refresh_token", "refresh_token": oauth.get("refreshToken")?.as_str()?, "client_id": CLIENT_ID});
@@ -55,7 +64,7 @@ pub fn refresh_request(credentials: &str) -> Option<Value> {
 
 /// The credentials with the renewed tokens from TOKEN_URL's answer, every other field kept. The
 /// refresh token rotates, so this result must be saved before anything else uses the login.
-pub fn with_refreshed(credentials: &str, response: &str, now_ms: i64) -> Result<String, String> {
+fn with_refreshed(credentials: &str, response: &str, now_ms: i64) -> Result<String, String> {
     let mut root: Value = serde_json::from_str(credentials).map_err(|e| e.to_string())?;
     let answer: Value = serde_json::from_str(response).map_err(|e| e.to_string())?;
     let access = answer["access_token"].as_str().ok_or("No access_token in the refresh answer")?;
@@ -70,36 +79,54 @@ pub fn with_refreshed(credentials: &str, response: &str, now_ms: i64) -> Result<
     serde_json::to_string(&root).map_err(|e| e.to_string())
 }
 
-/// One saved account: Claude Code's raw credentials plus its `oauthAccount`.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-pub struct SavedAccount {
-    pub credentials: String,
-    #[serde(rename = "oauthAccount")]
-    pub oauth_account: Value,
+/// Renews a login, the same request Claude Code makes.
+fn renew(credentials: &str) -> Result<String, String> {
+    let body = refresh_request(credentials).ok_or("Saved login has no refresh token: run claude, then /login as this account")?;
+    let response = crate::http::agent().post(TOKEN_URL).header("Content-Type", "application/json").send(body.to_string());
+    let mut response = response.map_err(|e| format!("Could not renew the login: {e}"))?;
+    match response.status().as_u16() {
+        200..=299 => {
+            let text = response.body_mut().read_to_string().map_err(|e| e.to_string())?;
+            with_refreshed(credentials, &text, Utc::now().timestamp_millis())
+        }
+        400 | 401 => Err(LOGIN_EXPIRED.into()),
+        code => Err(format!("Could not renew the login: HTTP {code}")),
+    }
 }
 
-impl SavedAccount {
-    pub fn email(&self) -> Option<String> {
-        email_of(&self.oauth_account)
-    }
+/// One saved account: Claude Code's raw credentials plus its `oauthAccount`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+struct SavedAccount {
+    credentials: String,
+    #[serde(rename = "oauthAccount")]
+    oauth_account: Value,
 }
 
 #[derive(Clone)]
 pub struct Store {
     /// The app's own folder, for saved accounts outside macOS.
     #[cfg_attr(target_os = "macos", allow(dead_code))]
-    pub data_dir: PathBuf,
-    /// Claude Code's folder (`CLAUDE_CONFIG_DIR` or `~/.claude`).
-    pub claude_dir: PathBuf,
+    data_dir: PathBuf,
+    claude_dir: PathBuf,
     /// Claude Code's settings file with `oauthAccount`.
-    pub claude_json: PathBuf,
-    /// Claude Code's Keychain item, from `credentials_service`.
+    claude_json: PathBuf,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    pub keychain_service: String,
+    keychain_service: String,
 }
 
 impl Store {
-    pub fn active(&self) -> Option<SavedAccount> {
+    /// Claude Code's files: with `CLAUDE_CONFIG_DIR` set, its folder is that directory and holds
+    /// .claude.json too; otherwise they are ~/.claude and ~/.claude.json.
+    pub fn new(config_dir: Option<&str>, home: &Path, data_dir: PathBuf) -> Store {
+        let config_dir = config_dir.filter(|d| !d.is_empty());
+        let (claude_dir, claude_json) = match config_dir {
+            Some(dir) => (PathBuf::from(dir), Path::new(dir).join(".claude.json")),
+            None => (home.join(".claude"), home.join(".claude.json")),
+        };
+        Store { data_dir, claude_dir, claude_json, keychain_service: credentials_service(config_dir) }
+    }
+
+    fn active(&self) -> Option<SavedAccount> {
         // `/login` writes the credentials and .claude.json apart: skip a snapshot that saw .claude.json change.
         // shortcut: a read that falls wholly between Claude Code's two writes still pairs them wrong; the gap is
         // milliseconds once per /login. Upgrade to checking the token's account with the API if it ever happens.
@@ -131,7 +158,7 @@ impl Store {
         self.data_dir.join("accounts").join(format!("{safe}.json"))
     }
 
-    pub fn saved(&self, email: &str) -> Option<SavedAccount> {
+    fn saved(&self, email: &str) -> Option<SavedAccount> {
         #[cfg(target_os = "macos")]
         let data = keychain::read(keychain::SAVED, Some(email));
         #[cfg(not(target_os = "macos"))]
@@ -139,7 +166,7 @@ impl Store {
         serde_json::from_str(&data?).ok()
     }
 
-    pub fn write_saved(&self, email: &str, account: &SavedAccount) -> Result<(), String> {
+    fn write_saved(&self, email: &str, account: &SavedAccount) -> Result<(), String> {
         let data = serde_json::to_string(account).map_err(|e| e.to_string())?;
         #[cfg(target_os = "macos")]
         return keychain::write(keychain::SAVED, email, &data);
@@ -148,21 +175,40 @@ impl Store {
     }
 
     /// Snapshots the active account, so its latest refresh token is what a later switch restores.
-    pub fn save_active(&self, saved_emails: &mut Vec<String>) -> Option<String> {
+    /// Returns its e-mail.
+    pub fn save_active(&self) -> Option<String> {
         let active = self.active()?;
-        let email = active.email()?;
+        let email = email_of(&active.oauth_account)?;
         if self.saved(&email).as_ref() != Some(&active) {
             self.write_saved(&email, &active).ok()?;
-        }
-        if !saved_emails.contains(&email) {
-            saved_emails.push(email.clone());
-            saved_emails.sort();
         }
         Some(email)
     }
 
-    pub fn switch_to(&self, email: &str, saved_emails: &mut Vec<String>) -> Result<(), String> {
-        self.save_active(saved_emails).ok_or("Could not save the current account first")?;
+    /// A saved account's login, renewed first when `force` or when it runs out soon. None when it
+    /// is Claude Code's own login: renewing that one would sign Claude Code out.
+    pub fn usable_login(&self, email: &str, force: bool) -> Option<Result<String, String>> {
+        let Some(saved) = self.saved(email) else { return Some(Err(format!("No saved login for {email}"))) };
+        if !force && !expires_soon(&saved.credentials, Utc::now().timestamp_millis()) {
+            return Some(Ok(saved.credentials));
+        }
+        // The e-mails can be wrong for a moment (a switch, a half-written .claude.json); the token cannot.
+        let token = refresh_token(&saved.credentials);
+        if token.is_some() && self.active_credentials().and_then(|c| refresh_token(&c)) == token {
+            return None;
+        }
+        let renewed = match renew(&saved.credentials) {
+            Ok(r) => r,
+            Err(e) => return Some(Err(e)),
+        };
+        // The old refresh token is dead now: losing the new one loses the login, so try the write twice.
+        let account = SavedAccount { credentials: renewed.clone(), ..saved };
+        Some(self.write_saved(email, &account).or_else(|_| self.write_saved(email, &account)).map(|()| renewed))
+    }
+
+    /// Makes `email` Claude Code's account. Returns the e-mail of the account it replaced, saved first.
+    pub fn switch_to(&self, email: &str) -> Result<String, String> {
+        let previous_email = self.save_active().ok_or("Could not save the current account first")?;
         let target = self.saved(email).ok_or_else(|| format!("No saved login for {email}"))?;
         let json = fs::read_to_string(&self.claude_json).map_err(|e| format!("Could not read {}: {e}", self.claude_json.display()))?;
         let updated = replacing_oauth_account(&target.oauth_account, &json)?;
@@ -175,15 +221,14 @@ impl Store {
             }
             return Err(format!("Could not update {}: {e}", self.claude_json.display()));
         }
-        Ok(())
+        Ok(previous_email)
     }
 
-    pub fn forget(&self, email: &str, saved_emails: &mut Vec<String>) {
+    pub fn forget(&self, email: &str) {
         #[cfg(target_os = "macos")]
         keychain::delete(keychain::SAVED, email);
         #[cfg(not(target_os = "macos"))]
         let _ = fs::remove_file(self.saved_path(email));
-        saved_emails.retain(|e| e != email);
     }
 }
 
@@ -207,24 +252,24 @@ pub fn write_private(path: &Path, data: &str) -> Result<(), String> {
     fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
 
-/// Claude Code's Keychain item: a non-empty `CLAUDE_CONFIG_DIR` gets its own, named after the
-/// SHA-256 of the raw value as Claude Code does (no path resolving, a trailing slash counts).
+/// Claude Code's Keychain item: a `CLAUDE_CONFIG_DIR` gets its own, named after the SHA-256 of
+/// the raw value as Claude Code does (no path resolving, a trailing slash counts).
 // shortcut: Claude Code NFC-normalizes the value first; differs only for non-ASCII paths typed decomposed.
-pub fn credentials_service(config_dir: Option<&str>) -> String {
-    match config_dir.filter(|d| !d.is_empty()) {
+fn credentials_service(config_dir: Option<&str>) -> String {
+    match config_dir {
         Some(dir) => format!("Claude Code-credentials-{}", &hex(&Sha256::digest(dir.as_bytes()))[..8]),
         None => "Claude Code-credentials".into(),
     }
 }
 
-pub fn hex(data: &[u8]) -> String {
+fn hex(data: &[u8]) -> String {
     data.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// `security find-generic-password -w` prints the data as text, or as hex when it is not
 /// printable. Everything stored here is JSON, which starts with "{".
 #[cfg(any(target_os = "macos", test))]
-pub fn keychain_output(output: &str) -> String {
+fn keychain_output(output: &str) -> String {
     let text = output.trim();
     if text.starts_with('{') || !text.len().is_multiple_of(2) {
         return text.to_string();
@@ -321,11 +366,24 @@ mod tests {
     }
 
     #[test]
-    fn keychain_service_per_config_dir() {
-        assert_eq!(credentials_service(None), "Claude Code-credentials");
-        assert_eq!(credentials_service(Some("")), "Claude Code-credentials");
+    fn claude_code_files_per_config_dir() {
+        let home = Path::new("/home/u");
+        for unset in [None, Some("")] {
+            let store = Store::new(unset, home, PathBuf::new());
+            assert_eq!((store.claude_dir, store.claude_json), (home.join(".claude"), home.join(".claude.json")));
+            assert_eq!(store.keychain_service, "Claude Code-credentials");
+        }
+        let store = Store::new(Some("/tmp/cfg"), home, PathBuf::new());
+        assert_eq!((store.claude_dir, store.claude_json), (PathBuf::from("/tmp/cfg"), PathBuf::from("/tmp/cfg/.claude.json")));
         // printf /tmp/cfg | shasum -a 256
-        assert_eq!(credentials_service(Some("/tmp/cfg")), "Claude Code-credentials-519e587f");
+        assert_eq!(store.keychain_service, "Claude Code-credentials-519e587f");
+    }
+
+    #[test]
+    fn reads_the_access_token() {
+        assert_eq!(access_token(r#"{"claudeAiOauth":{"accessToken":"sk-ant-oat01-x"}}"#).as_deref(), Some("sk-ant-oat01-x"));
+        assert_eq!(access_token("{}"), None);
+        assert_eq!(access_token("not json"), None);
     }
 
     #[test]
@@ -362,30 +420,29 @@ mod tests {
         // Outside macOS the whole store is files, so a full switch runs here; on macOS only the file helpers do.
         let dir = std::env::temp_dir().join(format!("cub-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        let store = Store { data_dir: dir.join("data"), claude_dir: dir.join(".claude"), claude_json: dir.join(".claude.json"), keychain_service: credentials_service(None) };
+        let store = Store { data_dir: dir.join("data"), claude_dir: dir.join(".claude"), claude_json: dir.join(".claude.json"), keychain_service: String::new() };
         write_private(&store.claude_json, CLAUDE_JSON).unwrap();
         write_private(&store.claude_dir.join(".credentials.json"), r#"{"claudeAiOauth":{"accessToken":"A"}}"#).unwrap();
         #[cfg(not(target_os = "macos"))]
         {
-            let mut saved = Vec::new();
-            assert_eq!(store.save_active(&mut saved).as_deref(), Some("a@x.com"));
+            assert_eq!(store.save_active().as_deref(), Some("a@x.com"));
             // Log in as b, as `/login` would.
             write_private(&store.claude_json, &replacing_oauth_account(&json!({"emailAddress": "b@x.com"}), CLAUDE_JSON).unwrap()).unwrap();
             write_private(&store.claude_dir.join(".credentials.json"), r#"{"claudeAiOauth":{"accessToken":"B"}}"#).unwrap();
-            store.switch_to("a@x.com", &mut saved).unwrap();
-            assert_eq!(saved, ["a@x.com", "b@x.com"]);
-            assert_eq!(store.active().and_then(|a| a.email()).as_deref(), Some("a@x.com"));
-            assert_eq!(crate::usage::access_token(&store.active_credentials().unwrap()).as_deref(), Some("A"));
-            store.forget("b@x.com", &mut saved);
-            assert_eq!(saved, ["a@x.com"]);
+            assert_eq!(store.switch_to("a@x.com").as_deref(), Ok("b@x.com"));
+            assert_eq!(store.save_active().as_deref(), Some("a@x.com"));
+            assert_eq!(access_token(&store.active_credentials().unwrap()).as_deref(), Some("A"));
+            // The account switched away from keeps its login.
+            assert_eq!(store.usable_login("b@x.com", false), Some(Ok(r#"{"claudeAiOauth":{"accessToken":"B"}}"#.into())));
+            store.forget("b@x.com");
             assert!(store.saved("b@x.com").is_none());
             // A failed .claude.json write puts back the credentials from before the switch.
             write_private(&store.claude_json, &replacing_oauth_account(&json!({"emailAddress": "b@x.com"}), CLAUDE_JSON).unwrap()).unwrap();
             write_private(&store.claude_dir.join(".credentials.json"), r#"{"claudeAiOauth":{"accessToken":"C"}}"#).unwrap();
             fs::create_dir(store.claude_json.with_extension("tmp-claude-usage-bar")).unwrap();
-            assert!(store.switch_to("a@x.com", &mut saved).is_err());
-            assert_eq!(crate::usage::access_token(&store.active_credentials().unwrap()).as_deref(), Some("C"));
-            assert_eq!(store.active().and_then(|a| a.email()).as_deref(), Some("b@x.com"));
+            assert!(store.switch_to("a@x.com").is_err());
+            assert_eq!(access_token(&store.active_credentials().unwrap()).as_deref(), Some("C"));
+            assert_eq!(store.active().and_then(|a| email_of(&a.oauth_account)).as_deref(), Some("b@x.com"));
         }
         #[cfg(unix)]
         {
