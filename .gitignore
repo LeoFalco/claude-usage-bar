@@ -1,4 +1,13 @@
-tauri/target/
+# Build output
+target/
 tauri/gen/
-dist/
+node_modules/
+
+# Local files
+.env*
+*.log
 .DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/settings.json
