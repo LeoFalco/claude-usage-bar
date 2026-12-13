@@ -138,13 +138,20 @@ impl Model {
         }
         let mark = if self.alert_level() == AlertLevel::None { "✳︎" } else { "⚠︎" };
         // A dot says another account is at 90% or more; the panel says which.
-        let other_full = self.others.values().any(|o| o.rows.iter().any(|r| r.percent >= 90.0));
+        let now = Utc::now();
+        let other_full = self.others.values().filter(|o| o.error.is_none()).any(|o| o.rows.iter().any(|r| r.percent >= 90.0 && r.resets_at.is_none_or(|t| t > now)));
         format!("{mark} {}{}", usage::menu_bar_title(&self.rows), if other_full { " •" } else { "" })
     }
 
     /// The saved accounts that are not active, in the order the gear lists them.
     fn other_emails(&self) -> Vec<String> {
         self.state.saved_accounts.iter().filter(|e| Some(*e) != self.active.as_ref()).cloned().collect()
+    }
+
+    /// Whether `email` is a saved account other than the active one. Never true while the active
+    /// account is unknown: any saved one could then be Claude Code's own login.
+    fn is_other(&self, email: &str) -> bool {
+        self.active.is_some() && self.other_emails().iter().any(|e| e == email)
     }
 
     /// Everything the panel shows, already formatted: the page only lays it out.
@@ -219,27 +226,56 @@ fn renew(credentials: &str) -> Result<String, String> {
             let text = response.body_mut().read_to_string().map_err(|e| e.to_string())?;
             accounts::with_refreshed(credentials, &text, Utc::now().timestamp_millis())
         }
-        Err(ureq::Error::StatusCode(400 | 401)) => Err("Login expired: run claude, then /login as this account".into()),
+        Err(ureq::Error::StatusCode(400 | 401)) => Err(LOGIN_EXPIRED.into()),
         Err(ureq::Error::StatusCode(code)) => Err(format!("Could not renew the login: HTTP {code}")),
         Err(e) => Err(format!("Could not renew the login: {e}")),
     }
 }
 
-/// Reads an inactive account's usage with its saved login, renewing it first when needed.
-fn fetch_other(store: &Store, email: &str) -> Result<Vec<UsageRow>, String> {
-    let credentials = {
-        let _io = ACCOUNTS_IO.lock().unwrap();
-        let saved = store.saved(email).ok_or_else(|| format!("No saved login for {email}"))?;
-        if accounts::expires_soon(&saved.credentials, Utc::now().timestamp_millis()) {
-            let renewed = renew(&saved.credentials)?;
-            store.save_credentials(email, renewed.clone())?;
-            renewed
-        } else {
-            saved.credentials
-        }
+/// Reads an inactive account's usage with its saved login, renewing the login when it runs out
+/// soon or the server turns it down. None when the account is no longer an inactive one.
+fn fetch_other(state: &Mutex<Model>, store: &Store, email: &str) -> Option<Result<Vec<UsageRow>, String>> {
+    let credentials = match saved_login(state, store, email, false)? {
+        Ok(c) => c,
+        Err(e) => return Some(Err(e)),
     };
-    fetch_usage(Some(credentials)).map_err(|(message, _)| message)
+    let result = match fetch_usage(Some(credentials)) {
+        Err((message, _)) if message == TOKEN_EXPIRED => match saved_login(state, store, email, true)? {
+            Ok(c) => fetch_usage(Some(c)),
+            Err(e) => return Some(Err(e)),
+        },
+        result => result,
+    };
+    Some(result.map_err(|(message, _)| if message == TOKEN_EXPIRED { LOGIN_EXPIRED.into() } else { message }))
 }
+
+/// An inactive account's saved login, renewed first when `force` or when it runs out soon. None
+/// when the account became active or was forgotten: renewing Claude Code's own login signs it out.
+fn saved_login(state: &Mutex<Model>, store: &Store, email: &str, force: bool) -> Option<Result<String, String>> {
+    let _io = ACCOUNTS_IO.lock().unwrap();
+    if !state.lock().unwrap().is_other(email) {
+        return None;
+    }
+    let Some(saved) = store.saved(email) else { return Some(Err(format!("No saved login for {email}"))) };
+    if !force && !accounts::expires_soon(&saved.credentials, Utc::now().timestamp_millis()) {
+        return Some(Ok(saved.credentials));
+    }
+    // The e-mails can be wrong for a moment (a switch, a half-written .claude.json); the token cannot.
+    let token = accounts::refresh_token(&saved.credentials);
+    if token.is_some() && store.active_credentials().and_then(|c| accounts::refresh_token(&c)) == token {
+        return None;
+    }
+    let renewed = match renew(&saved.credentials) {
+        Ok(r) => r,
+        Err(e) => return Some(Err(e)),
+    };
+    // The old refresh token is dead now: write the new one from what is in hand, with no read that could fail first.
+    let account = accounts::SavedAccount { credentials: renewed.clone(), ..saved };
+    Some(store.write_saved(email, &account).or_else(|_| store.write_saved(email, &account)).map(|()| renewed))
+}
+
+const TOKEN_EXPIRED: &str = "Token expired: open Claude Code once to refresh it";
+const LOGIN_EXPIRED: &str = "Login expired: run claude, then /login as this account";
 
 /// Err carries the message and, on HTTP 429, how long to wait before trying again.
 fn fetch_usage(credentials: Option<String>) -> Result<Vec<UsageRow>, (String, Option<f64>)> {
@@ -260,8 +296,8 @@ fn fetch_usage(credentials: Option<String>) -> Result<Vec<UsageRow>, (String, Op
             let body = response.body_mut().read_to_string().map_err(|e| (e.to_string(), None))?;
             usage::decode(&body).map_err(|e| (format!("Unexpected response: {e}"), None))
         }
-        // Only reached for the active account, whose login is Claude Code's to renew; inactive ones are renewed in fetch_other.
-        Ok(response) if response.status() == 401 => Err(("Token expired: open Claude Code once to refresh it".into(), None)),
+        // Claude Code renews the active account's login; fetch_other renews the inactive ones and retries.
+        Ok(response) if response.status() == 401 => Err((TOKEN_EXPIRED.into(), None)),
         Ok(response) if response.status() == 429 => {
             let wait = response.headers().get("Retry-After").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<f64>().ok())
                 .filter(|w| w.is_finite())
@@ -333,8 +369,11 @@ fn refresh(app: &AppHandle) {
         let active = store.save_active(&mut state.saved_accounts);
         model.active = active.clone();
         model.save_state();
-        let emails = model.other_emails();
-        model.others.retain(|e, _| emails.contains(e));
+        // With no known active account, every saved one could be Claude Code's own: read none of them.
+        let emails = if active.is_some() { model.other_emails() } else { Vec::new() };
+        if active.is_some() {
+            model.others.retain(|e, _| emails.contains(e));
+        }
         (active, (model.store.clone(), emails))
     };
     // The network call runs without the lock, so the panel stays responsive.
@@ -355,13 +394,8 @@ fn refresh(app: &AppHandle) {
                 model.rows = rows;
                 model.error = None;
                 model.updated_at = Some(Utc::now());
-                fresh = usage::alerts(&model.rows, Utc::now())
-                    .into_iter()
-                    .filter(|a| !model.state.sent_alerts.contains(&a.key))
-                    .collect();
-                for alert in &fresh {
-                    model.state.sent_alerts.insert(alert.key.clone());
-                }
+                fresh = usage::alerts(&model.rows, Utc::now());
+                fresh.retain(|a| model.state.sent_alerts.insert(alert_key(fetching_for.as_deref(), &a.key)));
                 if !fresh.is_empty() {
                     model.save_state();
                 }
@@ -384,10 +418,14 @@ fn refresh(app: &AppHandle) {
     // The other accounts after the active one, so the menu bar never waits for them.
     let (store, emails) = others;
     for email in emails {
-        let result = fetch_other(&store, &email);
+        let Some(result) = fetch_other(&state, &store, &email) else { continue };
         let mut alerts = Vec::new();
         {
             let mut model = state.lock().unwrap();
+            // Switched to or forgotten while its usage was read: the reading no longer has a place.
+            if !model.is_other(&email) {
+                continue;
+            }
             let other = model.others.entry(email.clone()).or_default();
             match result {
                 Ok(rows) => {
@@ -397,7 +435,7 @@ fn refresh(app: &AppHandle) {
                 }
                 Err(message) => other.error = Some(message),
             }
-            alerts.retain(|a| model.state.sent_alerts.insert(format!("{email}|{}", a.key)));
+            alerts.retain(|a| model.state.sent_alerts.insert(alert_key(Some(&email), &a.key)));
             if !alerts.is_empty() {
                 model.save_state();
             }
@@ -416,6 +454,11 @@ fn refresh(app: &AppHandle) {
             refresh(&app);
         });
     }
+}
+
+/// The same limit, window and level give the same key whichever account is active, so a switch never repeats an alert.
+fn alert_key(email: Option<&str>, key: &str) -> String {
+    email.map_or_else(|| key.to_string(), |e| format!("{e}|{key}"))
 }
 
 /// Set while a check or download runs, so the periodic check and the button never install twice.
@@ -548,7 +591,13 @@ fn restart_now(app: AppHandle) {
 }
 
 #[tauri::command]
-fn switch_account(app: AppHandle, model: State<Mutex<Model>>, email: String) {
+fn switch_account(app: AppHandle, email: String) {
+    // Off the main thread: ACCOUNTS_IO can be held through a renewal's network call.
+    std::thread::spawn(move || switch_to(&app, email));
+}
+
+fn switch_to(app: &AppHandle, email: String) {
+    let model = app.state::<Mutex<Model>>();
     {
         let _io = ACCOUNTS_IO.lock().unwrap();
         let mut model = model.lock().unwrap();
@@ -572,8 +621,8 @@ fn switch_account(app: AppHandle, model: State<Mutex<Model>>, email: String) {
             }
         }
     }
-    publish(&app);
-    refresh_in_background(&app);
+    publish(app);
+    refresh_in_background(app);
 }
 
 /// The new active account shows its last reading right away, and the old one joins the others.
@@ -596,7 +645,13 @@ fn dismiss_notice(app: AppHandle) {
 }
 
 #[tauri::command]
-fn forget_account(app: AppHandle, model: State<Mutex<Model>>, email: String) {
+fn forget_account(app: AppHandle, email: String) {
+    // Off the main thread: ACCOUNTS_IO can be held through a renewal's network call.
+    std::thread::spawn(move || forget(&app, email));
+}
+
+fn forget(app: &AppHandle, email: String) {
+    let model = app.state::<Mutex<Model>>();
     {
         let _io = ACCOUNTS_IO.lock().unwrap();
         let mut model = model.lock().unwrap();
@@ -612,7 +667,7 @@ fn forget_account(app: AppHandle, model: State<Mutex<Model>>, email: String) {
             model.save_state();
         }
     }
-    publish(&app);
+    publish(app);
 }
 
 #[tauri::command]
@@ -779,6 +834,13 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alert_keys_are_scoped_to_the_account() {
+        assert_eq!(alert_key(None, "window|90"), "window|90");
+        assert_eq!(alert_key(Some("a@x.com"), "window|90"), "a@x.com|window|90");
+        assert_ne!(alert_key(Some("a@x.com"), "window|90"), alert_key(Some("b@x.com"), "window|90"));
+    }
 
     #[test]
     fn panel_reuses_a_fresh_reading_and_429_blocks_with_one_retry() {
