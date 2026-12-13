@@ -37,6 +37,11 @@ pub fn expires_soon(credentials: &str, now_ms: i64) -> bool {
     root["claudeAiOauth"]["expiresAt"].as_i64().is_some_and(|at| at - now_ms < 5 * 60 * 1000)
 }
 
+pub fn refresh_token(credentials: &str) -> Option<String> {
+    let root: Value = serde_json::from_str(credentials).ok()?;
+    Some(root["claudeAiOauth"]["refreshToken"].as_str()?.to_string())
+}
+
 /// The JSON body Claude Code posts to TOKEN_URL to renew a login.
 pub fn refresh_request(credentials: &str) -> Option<Value> {
     let root: Value = serde_json::from_str(credentials).ok()?;
@@ -134,18 +139,12 @@ impl Store {
         serde_json::from_str(&data?).ok()
     }
 
-    fn write_saved(&self, email: &str, account: &SavedAccount) -> Result<(), String> {
+    pub fn write_saved(&self, email: &str, account: &SavedAccount) -> Result<(), String> {
         let data = serde_json::to_string(account).map_err(|e| e.to_string())?;
         #[cfg(target_os = "macos")]
         return keychain::write(keychain::SAVED, email, &data);
         #[cfg(not(target_os = "macos"))]
         write_private(&self.saved_path(email), &data)
-    }
-
-    /// Replaces the saved login of an inactive account after renewing it.
-    pub fn save_credentials(&self, email: &str, credentials: String) -> Result<(), String> {
-        let saved = self.saved(email).ok_or_else(|| format!("No saved login for {email}"))?;
-        self.write_saved(email, &SavedAccount { credentials, ..saved })
     }
 
     /// Snapshots the active account, so its latest refresh token is what a later switch restores.
