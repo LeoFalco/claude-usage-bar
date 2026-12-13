@@ -58,6 +58,7 @@ Run tests, linting, and verify CI checks. All **MUST** pass before proceeding.
 
 ```bash
 gh pr checks $PR
+gh pr view $PR --json commits -q '.commits[].messageHeadline'   # each subject Conventional Commits, no merge commits
 ```
 
 ### 4. Verify changelog completeness
@@ -103,26 +104,17 @@ gh pr view $PR --json baseRefName,headRefName -q '"\(.headRefName) -> \(.baseRef
 
 **Branch deletion rule:**
 
-- **Topic branch → `develop`** (head is a `feature`/`fix`/etc. branch): the branch is spent. Propose deleting it and merge with `--delete-branch`.
+- **Topic branch → `main` or `develop`** (head is a `feature`/`fix`/etc. branch): the branch is spent. Propose deleting it and merge with `--delete-branch`.
 - **`develop` → `main`** (or any long-lived branch as head): **NEVER** delete the head branch. `develop` and `main` are permanent. Omit `--delete-branch` and do not propose deletion.
 
 ```bash
-# Add --delete-branch ONLY for a topic branch merging into develop.
-gh pr merge $PR --merge --delete-branch --body "$(cat <<'EOF'
-- Key change 1
-- Key change 2
-- Key change 3
-
-Reviews: N/N addressed
-Tests: X passed (Y% cov)
-Refs: Task N, Req M
-EOF
-)"
+# --delete-branch only for a topic branch.
+gh pr merge $PR --rebase --delete-branch
 ```
 
 For a `develop` → `main` merge, run the same command **without** `--delete-branch`.
 
-**Merge strategy**: always `--merge` (merge commit), never squash or rebase.
+**Merge strategy**: always `--rebase`: the repo allows only rebase and merge. Every commit of the PR lands on the base as is, so each subject must follow Conventional Commits, and the release reads them, not the PR title.
 
 ### 7. Post-merge cleanup
 
@@ -154,25 +146,6 @@ gh api repos/$REPO/milestones/$MILESTONE --method PATCH --field state="closed"
 - If `open_issues > 0`: report remaining open items count. No action needed.
 - **NEVER** close a milestone automatically without explicit user confirmation.
 
-## Merge message format
-
-Concise format for a clean git log:
-
-```text
-- Key change 1 (what was added/fixed)
-- Key change 2
-- Key change 3
-
-Reviews: 7/7 addressed (Gemini 5, Codex 2)
-Tests: 628 passed (88% cov)
-Refs: Task 8, Req 14-15
-```
-
-- 3-5 bullet points max for changes
-- One line each for reviews summary, test results, and task references
-- No headers (##), no verbose sections
-- Total: ~10 lines max
-
 ## Important rules
 
 - **ALWAYS** run tests, lint, and CI checks before merging
@@ -180,7 +153,7 @@ Refs: Task 8, Req 14-15
 - **ALWAYS** check milestone assignment before merging (warn if missing, do not block)
 - **ALWAYS** (repos with a CHANGELOG) verify it accounts for every behavior-changing commit this merge publishes; STOP and report any that are missing
 - **ALWAYS** confirm with user before executing merge
-- **ALWAYS** use merge commit (`--merge`), never squash/rebase
+- **ALWAYS** use rebase (`--rebase`), never squash or a merge commit
 - **ALWAYS** delete the head branch only when merging a topic branch (`feature`/`fix`/etc.) into `develop`
 - **NEVER** delete `develop` or `main`. On a `develop` → `main` merge, omit `--delete-branch` and never propose deletion
 - **ALWAYS** check milestone completion after merge and report open items count

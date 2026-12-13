@@ -160,26 +160,30 @@ fn fetch_usage(credentials: Option<String>) -> Result<Vec<UsageRow>, (String, Op
         .and_then(|c| usage::access_token(&c))
         .ok_or(("Not logged in: run claude and /login".to_string(), None))?;
     let response = ureq::get("https://api.anthropic.com/api/oauth/usage")
-        .set("Authorization", &format!("Bearer {token}"))
-        .set("anthropic-beta", "oauth-2025-04-20")
-        .timeout(Duration::from_secs(30))
+        .header("Authorization", &format!("Bearer {token}"))
+        .header("anthropic-beta", "oauth-2025-04-20")
+        .config()
+        .timeout_global(Some(Duration::from_secs(30)))
+        // Keep error responses, so 429 can still read Retry-After.
+        .http_status_as_error(false)
+        .build()
         .call();
     match response {
-        Ok(response) => {
-            let body = response.into_string().map_err(|e| (e.to_string(), None))?;
+        Ok(mut response) if response.status().is_success() => {
+            let body = response.body_mut().read_to_string().map_err(|e| (e.to_string(), None))?;
             usage::decode(&body).map_err(|e| (format!("Unexpected response: {e}"), None))
         }
         // shortcut: no token refresh of our own; Claude Code refreshes it on its next run. Upgrade if expired tokens become common.
-        Err(ureq::Error::Status(401, _)) => Err(("Token expired: open Claude Code once to refresh it".into(), None)),
-        Err(ureq::Error::Status(429, response)) => {
-            let wait = response.header("Retry-After").and_then(|v| v.trim().parse::<f64>().ok())
+        Ok(response) if response.status() == 401 => Err(("Token expired: open Claude Code once to refresh it".into(), None)),
+        Ok(response) if response.status() == 429 => {
+            let wait = response.headers().get("Retry-After").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<f64>().ok())
                 .filter(|w| w.is_finite())
                 // A huge value would panic Duration::from_secs_f64 with the model lock held.
                 .unwrap_or(60.0)
                 .clamp(0.0, 3600.0);
             Err((format!("Rate limited, retrying in {}s", wait as i64), Some(wait)))
         }
-        Err(ureq::Error::Status(code, _)) => Err((format!("API returned HTTP {code}"), None)),
+        Ok(response) => Err((format!("API returned HTTP {}", response.status().as_u16()), None)),
         Err(e) => Err((e.to_string(), None)),
     }
 }
