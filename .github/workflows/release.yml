@@ -67,7 +67,7 @@ jobs:
           targets: ${{ matrix.target == 'universal-apple-darwin' && 'aarch64-apple-darwin,x86_64-apple-darwin' || matrix.target }}
       - name: Test
         if: matrix.target != 'aarch64-pc-windows-msvc'
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+        run: cargo test --manifest-path tauri/Cargo.toml
       - name: Build
         shell: bash
         env:
@@ -78,7 +78,7 @@ jobs:
         run: |
           version="${TAG#v}"
           cli() { npx --yes @tauri-apps/cli@^2 build --target ${{ matrix.target }} --config "{\"version\":\"$version\"}" "$@"; }
-          out=src-tauri/target/${{ matrix.target }}/release
+          out=tauri/target/${{ matrix.target }}/release
           mkdir -p assets
           case "$RUNNER_OS" in
             macOS)

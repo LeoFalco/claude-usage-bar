@@ -1,6 +1,6 @@
 {
   "private": true,
   "scripts": {
-    "preflight": "cargo test --manifest-path src-tauri/Cargo.toml && npx --yes @tauri-apps/cli@^2 build --no-bundle --config '{\"bundle\":{\"createUpdaterArtifacts\":false}}'"
+    "preflight": "cargo test --manifest-path tauri/Cargo.toml && npx --yes @tauri-apps/cli@^2 build --no-bundle --config '{\"bundle\":{\"createUpdaterArtifacts\":false}}'"
   }
 }
