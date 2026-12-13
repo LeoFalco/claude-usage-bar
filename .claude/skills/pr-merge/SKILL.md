@@ -1,5 +1,5 @@
 ---
-name: github-pr-merge
+name: pr-merge
 description: Merges GitHub Pull Requests after validating pre-merge checklist. Use when user wants to merge PR, close PR, finalize PR, complete merge, approve and merge, or execute merge. Runs pre-merge validation (tests, lint, CI, comments), confirms with user, merges with proper format, handles post-merge cleanup.
 ---
 
@@ -21,16 +21,17 @@ Verify all review comments have at least one reply:
 REPO=$(gh repo view --json nameWithOwner -q '.nameWithOwner')
 PR=$(gh pr view --json number -q '.number')
 
-# Find unreplied comment IDs
+# Find unanswered comment IDs
 gh api repos/$REPO/pulls/$PR/comments --jq '
   [.[] | select(.in_reply_to_id) | .in_reply_to_id] as $replied |
   [.[] | select(.in_reply_to_id == null) | select(.id | IN($replied[]) | not) | .id]
 '
 ```
 
-**If unreplied comments exist:**
+**If unanswered comments exist:**
+
 - **STOP** the merge process
-- Inform user: "Found unreplied comments: [IDs]. Run github-pr-review first."
+- Inform user: "Found unanswered comments: [IDs]. Run github-pr-review first."
 - **NEVER** reply to comments from this skill
 
 ### 2. Check milestone
@@ -61,7 +62,7 @@ gh pr checks $PR
 
 ### 4. Verify changelog completeness
 
-Skip if the repo has no `CHANGELOG.md`. Otherwise make sure every commit this merge will publish is reflected in the changelog, so a release-promotion merge (`develop` → `main`) never leaves commits unlogged.
+Skip if the repo has no `CHANGELOG.md`. Otherwise make sure every commit this merge will publish is reflected in the changelog, so a release-promotion merge (`develop` → `main`) never leaves a commit out.
 
 List the commits this PR brings into the base, and the changelog lines it adds:
 
@@ -74,13 +75,13 @@ git diff origin/$BASE...origin/$HEAD -- CHANGELOG.md
 
 - Every commit that changes shipped behavior (`feat`/`fix`/`perf`, behavior-affecting `refactor`) **MUST** have a matching changelog line; pure `chore`/`docs`/`test` commits that do not change shipped behavior may be omitted.
 - For a release-promotion merge, also confirm the version was bumped (the top `## [x.y.z]` entry is new) and matches the manifest version(s).
-- **If any behavior-changing commit is missing from the changelog: STOP.** Report the unlogged commits and ask the user to update the changelog and version before merging. **NEVER** edit the changelog from this skill.
+- **If any behavior-changing commit is missing from the changelog: STOP.** Report the commits missing from it and ask the user to update the changelog and version before merging. **NEVER** edit the changelog from this skill.
 
 ### 5. Confirm with user
 
 **ALWAYS show checklist summary and ask before merging:**
 
-```
+```text
 Pre-merge checklist:
 - Comments: all replied
 - Tests: passing
@@ -101,6 +102,7 @@ gh pr view $PR --json baseRefName,headRefName -q '"\(.headRefName) -> \(.baseRef
 ```
 
 **Branch deletion rule:**
+
 - **Topic branch → `develop`** (head is a `feature`/`fix`/etc. branch): the branch is spent. Propose deleting it and merge with `--delete-branch`.
 - **`develop` → `main`** (or any long-lived branch as head): **NEVER** delete the head branch. `develop` and `main` are permanent. Omit `--delete-branch` and do not propose deletion.
 
@@ -156,7 +158,7 @@ gh api repos/$REPO/milestones/$MILESTONE --method PATCH --field state="closed"
 
 Concise format for a clean git log:
 
-```
+```text
 - Key change 1 (what was added/fixed)
 - Key change 2
 - Key change 3
@@ -186,4 +188,4 @@ Refs: Task 8, Req 14-15
 - **NEVER** skip user confirmation
 - **NEVER** close a milestone without explicit user confirmation
 - **NEVER** reply to PR comments from this skill - use github-pr-review instead
-- **STOP** merge if unreplied comments exist and direct user to review skill
+- **STOP** merge if unanswered comments exist and direct user to review skill
