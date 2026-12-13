@@ -4,14 +4,14 @@ Instructions for AI agents (Claude Code, Codex and others) working in this repos
 
 ## Commands
 
-One codebase for macOS, Windows and Linux: Tauri, logic in Rust (`src-tauri/src`), panel in HTML (`ui/`).
+One codebase for macOS, Windows and Linux: Tauri, logic in Rust (`tauri/src`), panel in HTML (`ui/`).
 
 ```bash
 npm run preflight                                 # what CI checks: tests, then a release build without bundles
-cargo test --manifest-path src-tauri/Cargo.toml   # tests; on macOS the file-based account switch is skipped, CI runs it on Linux and Windows
+cargo test --manifest-path tauri/Cargo.toml       # tests; on macOS the file-based account switch is skipped, CI runs it on Linux and Windows
 npx @tauri-apps/cli@^2 dev                        # runs the app
 npx @tauri-apps/cli@^2 build --bundles app        # builds the macOS app (deb,appimage on Linux, --no-bundle on Windows)
-"src-tauri/target/release/bundle/macos/Claude Usage Bar.app/Contents/MacOS/ClaudeUsageBar" --demo   # the real app on sample data
+"tauri/target/release/bundle/macos/Claude Usage Bar.app/Contents/MacOS/ClaudeUsageBar" --demo   # the real app on sample data
 python3 -m http.server -d ui 8765                 # the panel alone with ui/sample.json; add ?options for the gear section
 ```
 

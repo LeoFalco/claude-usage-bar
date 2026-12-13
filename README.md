@@ -82,15 +82,15 @@ This endpoint is undocumented and may change; the app reads the `limits` list an
 Needs [Rust](https://rustup.rs) and, on Linux, the [Tauri system packages](https://tauri.app/start/prerequisites/#linux).
 
 ```bash
-cargo test --manifest-path src-tauri/Cargo.toml   # logic, accounts and tray icon tests
+cargo test --manifest-path tauri/Cargo.toml       # logic, accounts and tray icon tests
 npx @tauri-apps/cli@^2 dev                        # runs the app
 npx @tauri-apps/cli@^2 build                      # builds the app for this system
 ```
 
-- `src-tauri/src/usage.rs`: decoding, menu bar title, countdown, pace projection and alerts.
-- `src-tauri/src/accounts.rs`: saving and switching Claude Code logins.
-- `src-tauri/src/tray_icon.rs`: the number drawn in the Windows and Linux tray icon.
-- `src-tauri/src/main.rs`: tray, panel window, refresh loop, notifications and open at login.
+- `tauri/src/usage.rs`: decoding, menu bar title, countdown, pace projection and alerts.
+- `tauri/src/accounts.rs`: saving and switching Claude Code logins.
+- `tauri/src/tray_icon.rs`: the number drawn in the Windows and Linux tray icon.
+- `tauri/src/main.rs`: tray, panel window, refresh loop, notifications and open at login.
 - `ui/`: the panel. Open `ui/index.html` through any local web server to see it with `ui/sample.json`; add `?options` for the gear section, `?options&forget` for the Forget confirmation.
 
 ## Releases
