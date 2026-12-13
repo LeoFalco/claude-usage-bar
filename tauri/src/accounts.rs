@@ -4,6 +4,7 @@
 //! Claude Code keeps the login in the Keychain on macOS and in `.credentials.json` elsewhere, and
 //! the account it shows in `oauthAccount` of `.claude.json`; a switch replaces both.
 
+use crate::private_file::write_private;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -35,12 +36,11 @@ const TOKEN_URL: &str = "https://platform.claude.com/v1/oauth/token";
 const CLIENT_ID: &str = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
 
 /// The OAuth access token in the JSON Claude Code stores (Keychain or .credentials.json).
-pub fn access_token(credentials: &str) -> Option<String> {
+fn access_token(credentials: &str) -> Option<String> {
     let value: Value = serde_json::from_str(credentials).ok()?;
     value.get("claudeAiOauth")?.get("accessToken")?.as_str().map(String::from)
 }
 
-/// True when the access token runs out within five minutes.
 fn expires_soon(credentials: &str, now_ms: i64) -> bool {
     let Ok(root) = serde_json::from_str::<Value>(credentials) else { return false };
     root["claudeAiOauth"]["expiresAt"].as_i64().is_some_and(|at| at - now_ms < 5 * 60 * 1000)
@@ -79,7 +79,6 @@ fn with_refreshed(credentials: &str, response: &str, now_ms: i64) -> Result<Stri
     serde_json::to_string(&root).map_err(|e| e.to_string())
 }
 
-/// Renews a login, the same request Claude Code makes.
 fn renew(credentials: &str) -> Result<String, String> {
     let body = refresh_request(credentials).ok_or("Saved login has no refresh token: run claude, then /login as this account")?;
     let response = crate::http::agent().post(TOKEN_URL).header("Content-Type", "application/json").send(body.to_string());
@@ -102,7 +101,6 @@ struct SavedAccount {
     oauth_account: Value,
 }
 
-#[derive(Clone)]
 pub struct Store {
     /// The app's own folder, for saved accounts outside macOS.
     #[cfg_attr(target_os = "macos", allow(dead_code))]
@@ -137,7 +135,11 @@ impl Store {
         (email_of(&before) == email_of(&after)).then_some(SavedAccount { credentials, oauth_account: after })
     }
 
-    pub fn active_credentials(&self) -> Option<String> {
+    pub fn active_token(&self) -> Option<String> {
+        access_token(&self.active_credentials()?)
+    }
+
+    fn active_credentials(&self) -> Option<String> {
         #[cfg(target_os = "macos")]
         if let Some(data) = keychain::read(&self.keychain_service, None) {
             return Some(data);
@@ -185,9 +187,14 @@ impl Store {
         Some(email)
     }
 
-    /// A saved account's login, renewed first when `force` or when it runs out soon. None when it
-    /// is Claude Code's own login: renewing that one would sign Claude Code out.
-    pub fn usable_login(&self, email: &str, force: bool) -> Option<Result<String, String>> {
+    /// A saved account's access token, its login renewed first when `force` or when it runs out
+    /// soon. None when it is Claude Code's own login: renewing that one would sign Claude Code out.
+    pub fn usable_token(&self, email: &str, force: bool) -> Option<Result<String, String>> {
+        let login = self.usable_login(email, force)?;
+        Some(login.and_then(|c| access_token(&c).ok_or_else(|| LOGIN_EXPIRED.into())))
+    }
+
+    fn usable_login(&self, email: &str, force: bool) -> Option<Result<String, String>> {
         let Some(saved) = self.saved(email) else { return Some(Err(format!("No saved login for {email}"))) };
         if !force && !expires_soon(&saved.credentials, Utc::now().timestamp_millis()) {
             return Some(Ok(saved.credentials));
@@ -230,26 +237,6 @@ impl Store {
         #[cfg(not(target_os = "macos"))]
         let _ = fs::remove_file(self.saved_path(email));
     }
-}
-
-/// Writes through a temp file and a rename, readable only by the user on Unix.
-pub fn write_private(path: &Path, data: &str) -> Result<(), String> {
-    let dir = path.parent().ok_or("bad path")?;
-    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("tmp-claude-usage-bar");
-    // A stale temp file would keep its old mode, so always create it fresh.
-    let _ = fs::remove_file(&tmp);
-    #[cfg(unix)]
-    {
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        // Created 0600 from the start, so the secret is never readable by others, even after a crash.
-        let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp).map_err(|e| e.to_string())?;
-        file.write_all(data.as_bytes()).map_err(|e| e.to_string())?;
-    }
-    #[cfg(not(unix))]
-    fs::write(&tmp, data).map_err(|e| e.to_string())?;
-    fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
 
 /// Claude Code's Keychain item: a `CLAUDE_CONFIG_DIR` gets its own, named after the SHA-256 of

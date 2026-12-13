@@ -31,9 +31,10 @@ html.win main { border: 0; border-radius: 0; }
 .bar > div { height: 100%; border-radius: 3px; background: var(--blue); }
 .bar.warn > div { background: var(--orange); }
 .bar.high > div { background: var(--red); }
-.caption { font-size: 11px; color: var(--muted); margin: 2px 0; }
-.lasts { font-size: 11px; color: var(--green); margin: 2px 0; }
-.runsOut { font-size: 11px; color: var(--orange-text); margin: 2px 0; }
+.caption, .lasts, .runsOut { font-size: 11px; margin: 2px 0; }
+.caption { color: var(--muted); }
+.lasts { color: var(--green); }
+.runsOut { color: var(--orange-text); }
 .error { color: var(--red); margin: 4px 0 8px; }
 footer { display: flex; align-items: center; gap: 8px; border-top: 1px solid var(--track); padding-top: 10px; margin-top: 4px; }
 footer #updated { flex: 1; }
