@@ -866,4 +866,52 @@ mod tests {
         t.rate_limited(now, wait);
         assert!(!t.start(now), "a 429 blocks a new fetch");
     }
+
+    fn model(active: Option<&str>, saved: &[&str]) -> Model {
+        let dir = std::env::temp_dir();
+        Model {
+            rows: Vec::new(),
+            others: BTreeMap::new(),
+            error: None,
+            updated_at: None,
+            active: active.map(String::from),
+            notice: None,
+            restart_ready: false,
+            throttle: Throttle::default(),
+            version: String::new(),
+            demo: true,
+            state: AppState { saved_accounts: saved.iter().map(|e| e.to_string()).collect(), ..Default::default() },
+            state_path: dir.join("unused"),
+            store: Store { data_dir: dir.clone(), claude_dir: dir.clone(), claude_json: dir, keychain_service: String::new() },
+        }
+    }
+
+    #[test]
+    fn other_accounts_exclude_the_active_one_and_need_one_known() {
+        let m = model(Some("a@x.com"), &["a@x.com", "b@x.com"]);
+        assert!(m.is_other("b@x.com"));
+        assert!(!m.is_other("a@x.com"), "the active account is never renewed as an other");
+        assert!(!m.is_other("c@x.com"), "a forgotten account is not read again");
+        assert!(!model(None, &["a@x.com", "b@x.com"]).is_other("b@x.com"), "with no known active account, none counts as other");
+    }
+
+    #[test]
+    fn dot_ignores_failed_readings_and_reset_windows() {
+        let mut m = model(Some("a@x.com"), &["a@x.com", "b@x.com"]);
+        m.rows = vec![UsageRow::new("g", "Session", 10.0, None)];
+        let later = Some(Utc::now() + chrono::TimeDelta::hours(1));
+        let past = Some(Utc::now() - chrono::TimeDelta::hours(1));
+        m.others.insert("b@x.com".into(), Other { rows: vec![UsageRow::new("g", "Weekly", 95.0, later)], error: None });
+        assert!(m.menu_bar_text().ends_with(" •"));
+        m.others.get_mut("b@x.com").unwrap().error = Some(LOGIN_EXPIRED.into());
+        assert!(!m.menu_bar_text().ends_with(" •"), "a failed reading is not current");
+        m.others.insert("b@x.com".into(), Other { rows: vec![UsageRow::new("g", "Weekly", 95.0, past)], error: None });
+        assert!(!m.menu_bar_text().ends_with(" •"), "the window has reset since");
+    }
+
+    #[test]
+    fn alert_keys_match_across_a_switch() {
+        assert_eq!(alert_key(Some("b@x.com"), "Weekly|w|2"), "b@x.com|Weekly|w|2");
+        assert_eq!(alert_key(None, "Weekly|w|2"), "Weekly|w|2");
+    }
 }
