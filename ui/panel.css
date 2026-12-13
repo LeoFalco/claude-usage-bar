@@ -40,9 +40,10 @@ footer #updated { flex: 1; }
 button { font: inherit; color: var(--fg); background: var(--button); border: 0; border-radius: 6px; padding: 3px 10px; }
 button:hover { filter: brightness(1.15); }
 button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
-.icon { background: none; color: var(--muted); font-size: 15px; min-width: 28px; height: 28px; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
+.icon { background: none; color: var(--muted); font-size: 16px; min-width: 28px; height: 28px; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
 .icon:hover, #gear[aria-expanded="true"] { background: var(--hover); color: var(--fg); filter: none; }
-.notice .icon { min-width: 20px; height: 20px; font-size: 11px; }
+.notice .icon { min-width: 20px; height: 20px; font-size: 12px; }
+.icon svg { width: 1em; height: 1em; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .kbd { margin-left: auto; color: var(--muted); }
 .account-row { display: flex; align-items: center; gap: 2px; }
 .account-row .item { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
