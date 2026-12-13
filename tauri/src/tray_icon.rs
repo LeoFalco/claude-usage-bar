@@ -1,6 +1,7 @@
 //! Tray icon for Windows and Linux, where the tray shows an image, not text: the highest usage
 //! drawn as digits. macOS shows the text title instead.
 
+use crate::usage::{level, Level};
 use tauri::image::Image;
 
 const SIZE: u32 = 32;
@@ -35,10 +36,10 @@ fn glyph(c: char) -> [&'static str; 5] {
 
 /// White below 50%, then yellow from 50%, then the panel's orange and red steps, like the old Windows app.
 fn color(percent: Option<i64>, error: bool) -> [u8; 4] {
-    let level = percent.and_then(|p| crate::usage::level(p as f64));
+    let level = percent.and_then(|p| level(p as f64));
     match (error, level, percent) {
-        (true, _, _) | (_, Some("high"), _) => [0xff, 0x45, 0x3a, 0xff],
-        (_, Some(_), _) => [0xff, 0x9f, 0x0a, 0xff],
+        (true, _, _) | (_, Some(Level::High), _) => [0xff, 0x45, 0x3a, 0xff],
+        (_, Some(Level::Warn), _) => [0xff, 0x9f, 0x0a, 0xff],
         (_, _, Some(p)) if p >= 50 => [0xff, 0xd6, 0x0a, 0xff],
         _ => [0xff, 0xff, 0xff, 0xff],
     }

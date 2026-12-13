@@ -130,7 +130,8 @@ function render(next) {
 
 // The window follows the content, so the panel never scrolls.
 function fit() {
-  requestAnimationFrame(() => call("resize_panel", { height: document.querySelector("main").offsetHeight }));
+  const main = document.querySelector("main");
+  requestAnimationFrame(() => call("resize_panel", { width: main.offsetWidth, height: main.offsetHeight }));
 }
 
 function toggleOptions(open = $("options").hidden) {
@@ -150,9 +151,9 @@ $("restart").addEventListener("click", () => call("restart_now"));
 $("login").addEventListener("change", (e) => call("set_open_at_login", { on: e.target.checked }));
 $("add").addEventListener("toggle", fit);
 document.addEventListener("keydown", (e) => {
-  const mod = e.ctrlKey || e.metaKey;
-  if (mod && e.key === "r") { e.preventDefault(); call("refresh_now"); }
-  if (mod && e.key === "q") { e.preventDefault(); call("quit"); }
+  const held = e.ctrlKey || e.metaKey;
+  if (held && e.key === "r") { e.preventDefault(); call("refresh_now"); }
+  if (held && e.key === "q") { e.preventDefault(); call("quit"); }
   if (e.key === "Escape") call("hide_panel");
 });
 
