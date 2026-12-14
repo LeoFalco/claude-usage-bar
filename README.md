@@ -38,7 +38,7 @@ If you use more than one Claude account, switch the one Claude Code is logged in
 - Switching swaps Claude Code's credentials (Keychain item `Claude Code-credentials` on macOS, `.credentials.json` elsewhere) and `oauthAccount` in `~/.claude.json`. Restart open Claude Code sessions afterwards; a session still running on the old account can write its login back.
 - ✕ next to an account that is not active forgets it: after you confirm, its saved copy is deleted.
 
-Every saved account is monitored, not only the active one. The panel lists the others under Other accounts, each with its fullest limit, and tags the one with the most room left. Click one to see all its limits and switch to it.
+Every saved account is monitored, not only the active one. Other accounts starts collapsed to keep the panel compact; open it to see each account's fullest limit and which has the most room. Click an account to see all its limits and switch to it.
 
 <p align="center"><img src="docs/other-accounts.png" width="280" alt="Other accounts: one opened with its limits and a Switch button, one at 91%, one with an expired login"></p>
 
