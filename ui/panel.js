@@ -153,6 +153,7 @@ $("check-updates").addEventListener("click", () => call("check_updates"));
 $("restart").addEventListener("click", () => call("restart_now"));
 $("login").addEventListener("change", (e) => call("set_open_at_login", { on: e.target.checked }));
 $("add").addEventListener("toggle", fit);
+$("other-accounts").addEventListener("toggle", fit);
 document.addEventListener("keydown", (e) => {
   const held = e.ctrlKey || e.metaKey;
   if (held && e.key === "r") { e.preventDefault(); call("refresh_now"); }
@@ -170,6 +171,6 @@ if (tauri) {
     if (location.search.includes("options")) toggleOptions(true);
     if (location.search.includes("forget")) { confirming = sample.accounts[1]; render(sample); }
     // ?expand opens the other account with the most room.
-    if (location.search.includes("expand")) { expanded = sample.others.find((o) => o.mostRoom)?.email; render(sample); }
+    if (location.search.includes("expand")) { $("other-accounts").open = true; expanded = sample.others.find((o) => o.mostRoom)?.email; render(sample); }
   });
 }
