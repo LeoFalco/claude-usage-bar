@@ -111,6 +111,9 @@ function render(next) {
   if (!view.accounts.includes(confirming)) confirming = null;
   if (!view.others.some((o) => o.email === expanded)) expanded = null;
   $("groups").replaceChildren(...view.groups.map(groupBox));
+  $("codex-groups").replaceChildren(...view.codex.groups.map(groupBox));
+  $("codex-error").hidden = !view.codex.error;
+  $("codex-error").textContent = view.codex.error || "";
   $("others").hidden = view.others.length === 0;
   $("other-list").replaceChildren(...view.others.map(otherAccount));
   $("error").hidden = !view.error;

@@ -46,6 +46,7 @@ impl Reading {
 pub struct Model {
     /// The active account's reading; kept apart because the active e-mail can be unknown.
     reading: Reading,
+    codex: Reading,
     /// Saved accounts other than the active one, by e-mail.
     others: BTreeMap<String, Reading>,
     pub active: Option<String>,
@@ -71,6 +72,7 @@ impl Model {
         let state = std::fs::read_to_string(&state_path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
         Model {
             reading: Reading::default(),
+            codex: Reading::default(),
             others: BTreeMap::new(),
             active: None,
             version,
@@ -92,6 +94,10 @@ impl Model {
             UsageRow::new("session", "Session", 34.0, at(2.5)),
             UsageRow::new("weekly", "Weekly", 58.0, at(88.0)),
             UsageRow::new("weekly", "Weekly · Fable", 12.0, at(88.0)),
+        ]);
+        model.codex = reading(vec![
+            UsageRow::new("codex", "5-hour", 42.0, at(2.0)),
+            UsageRow::new("codex", "Weekly", 67.0, at(42.0)),
         ]);
         model.others = BTreeMap::from([
             ("leo@example.com".into(), reading(vec![UsageRow::new("weekly", "Weekly", 91.0, at(52.0))])),
@@ -201,6 +207,13 @@ impl Model {
     /// Only the demo has no worker to call the API: a refresh there just marks the sample as current.
     pub fn touch(&mut self) {
         self.reading.updated_at = Some(Utc::now());
+    }
+
+    pub fn record_codex(&mut self, result: Result<Vec<UsageRow>, String>) {
+        match result {
+            Ok(rows) => self.codex = Reading { rows, error: None, updated_at: Some(Utc::now()) },
+            Err(message) => self.codex.error = Some(message),
+        }
     }
 
     /// False for the active account, which is never forgotten.

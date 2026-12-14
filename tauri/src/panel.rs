@@ -78,11 +78,11 @@ pub fn show(app: &AppHandle) {
     if !placed {
         let _ = window.move_window(Position::TopRight);
     }
-    // Native menus hang a few points below the menu bar (the top of the work area).
+    // Match the gap between the menu bar and native status-item popovers.
     #[cfg(target_os = "macos")]
     if let (Ok(at), Ok(scale)) = (window.outer_position(), window.scale_factor()) {
         let top = window.current_monitor().ok().flatten().map_or(at.y, |m| m.work_area().position.y);
-        let _ = window.set_position(tauri::PhysicalPosition::new(at.x, top + (6.0 * scale) as i32));
+        let _ = window.set_position(tauri::PhysicalPosition::new(at.x, top + (16.0 * scale) as i32));
     }
     // Recomputes "Updated 3 min ago" for the panel about to show.
     publish(app);
