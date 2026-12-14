@@ -58,6 +58,10 @@ impl Model {
             .collect();
         json!({
             "groups": panel_groups(&self.reading.rows, now),
+            "codex": {
+                "groups": panel_groups(&self.codex.rows, now),
+                "error": self.codex.error,
+            },
             "others": others,
             "error": self.reading.error,
             "notice": self.notice,

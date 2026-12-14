@@ -3,6 +3,7 @@
 //! the middle of one would hand Claude Code a dead token.
 
 use crate::accounts::{self, Store};
+use crate::codex;
 use crate::model::Model;
 use crate::panel;
 use crate::usage::{self, FetchError, UsageAlert, UsageRow};
@@ -157,6 +158,8 @@ impl Worker {
             (model.active.clone(), model.other_emails())
         };
         if self.throttle.blocked(Instant::now()) {
+            let codex = codex::fetch();
+            panel::change(&self.app, |model| model.record_codex(codex));
             return;
         }
         let result = usage::fetch(self.store.active_token());
@@ -186,6 +189,8 @@ impl Worker {
             let alerts = panel::change(&self.app, |model| model.record(Some(&email), result));
             self.notify(&alerts);
         }
+        let codex = codex::fetch();
+        panel::change(&self.app, |model| model.record_codex(codex));
     }
 
     /// Reads an inactive account's usage with its saved login, renewing the login when it runs out

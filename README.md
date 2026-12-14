@@ -6,7 +6,7 @@
 
 A tiny tray app for macOS, Windows and Linux that shows your Claude plan usage, the same numbers as `/usage` in Claude Code. One codebase: [Tauri](https://tauri.app), with the logic in Rust and the panel in HTML.
 
-<p align="center"><img src="docs/screenshot.png" width="280" alt="Panel with usage bars, reset times and pace projection"> <img src="docs/screenshot-light.png" width="280" alt="The same panel in light mode"></p>
+<p align="center"><img src="docs/codex-usage-dark.png" width="280" alt="Claude and Codex usage in dark mode"> <img src="docs/codex-usage-light.png" width="280" alt="Claude and Codex usage in light mode"></p>
 
 - **macOS**: the menu bar shows `✳︎` followed by the highest session % and the highest weekly %, e.g. `✳︎ 23% · 41%`. A trailing `•` means another saved account is at 90% or more.
 - **Windows and Linux**: the tray icon shows the highest %, white below 50%, then yellow, orange and red from 50, 70 and 90%. A `!` means an error; hover for the full text.
@@ -21,6 +21,7 @@ Click the icon for the panel (on Linux, choose Open panel from its menu):
 - **pace projection**: if usage keeps the average pace it has had since the window started, whether the limit lasts until reset, and roughly where it ends, or the date and time it runs out. It waits until 5% of the window has passed before guessing, and says so meanwhile;
 - refresh every 5 minutes, or right away with ↻, Ctrl+R (⌘R);
 - the gear holds the accounts, Open at login and Quit, Ctrl+Q (⌘Q). Esc closes the panel.
+- Codex 5-hour and weekly usage limits when the Codex CLI is installed and signed in with ChatGPT.
 
 ### Alerts
 
@@ -70,7 +71,7 @@ The app checks for a new release when it starts and every 6 hours (or now, with 
 
 On first launch the app turns on Open at login; turn it off in the gear. Manual downloads are in the [latest release](https://github.com/LeoFalco/claude-usage-bar/releases/latest).
 
-Requires [Claude Code](https://docs.claude.com/en/docs/claude-code) logged in with a Claude subscription (`claude` then `/login`).
+Claude usage requires [Claude Code](https://docs.claude.com/en/docs/claude-code) logged in with a Claude subscription (`claude` then `/login`). Codex usage requires the Codex CLI logged in with a ChatGPT account.
 
 ## How it works
 
@@ -86,6 +87,8 @@ The token never leaves your machine except in that request to Anthropic, and, fo
 
 This endpoint is undocumented and may change; the app reads the `limits` list and falls back to the older `five_hour` and `seven_day` fields.
 
+For Codex, the app starts `codex app-server` locally and reads account limits through `account/rateLimits/read`. Codex keeps and refreshes its own credentials; the app does not copy or store them.
+
 ## Build from source
 
 Needs [Rust](https://rustup.rs) and, on Linux, the [Tauri system packages](https://tauri.app/start/prerequisites/#linux).
@@ -97,6 +100,7 @@ npx @tauri-apps/cli@^2 build                      # builds the app for this syst
 ```
 
 - `tauri/src/usage.rs`: decoding, menu bar title, countdown, pace projection and alerts.
+- `tauri/src/codex.rs`: Codex App Server and rate-limit decoding.
 - `tauri/src/accounts.rs`: saving and switching Claude Code logins.
 - `tauri/src/tray_icon.rs`: the number drawn in the Windows and Linux tray icon.
 - `tauri/src/main.rs`: tray, panel window, refresh loop, notifications and open at login.

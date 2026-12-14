@@ -39,6 +39,20 @@
       ]
     }
   ],
+  "codex": {
+    "groups": [
+      {
+        "title": "Codex",
+        "reset": null,
+        "tooEarly": null,
+        "rows": [
+          { "title": "5-hour", "percent": 42, "level": null, "reset": "resets in 2h", "projection": null },
+          { "title": "Weekly", "percent": 67, "level": null, "reset": "resets in 1d 18h", "projection": null }
+        ]
+      }
+    ],
+    "error": null
+  },
   "error": null,
   "notice": "Updated to v1.4.0",
   "restartReady": false,
